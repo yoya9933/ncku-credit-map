@@ -36,8 +36,8 @@ Official sources are encoded in `curriculum.js` under `OFFICIAL_RULE_SOURCES`.
 
 ## Core capabilities
 
-- Canonical-ID graduation engine that prevents custom courses from masquerading as official professional requirements.
-- Official general-education subrule engine rather than total-credit-only approximation.
+- Graduation engine that matches official professional requirements by canonical course ID.
+- General-education rule engine that checks credits, domains and recognition caps.
 - Structured AND/OR prerequisite eligibility and automatic timetable conflict detection.
 - Official prerequisite score thresholds for the 114-entry required-course table.
 - A/B/C plan validation and explainable automatic current-term planner.
@@ -49,7 +49,7 @@ Official sources are encoded in `curriculum.js` under `OFFICIAL_RULE_SOURCES`.
 
 ## Automatic planner
 
-A schedule is rejected if it violates configured credit limits, prerequisite eligibility, timetable conflicts, average-risk limits or high-risk-course limits. Valid schedules are ranked using course necessity, explicit user decision priority, downstream prerequisite unlock value and closeness to the requested target load.
+The planner filters schedules by credit limits, prerequisites, timetable conflicts and risk thresholds. It ranks valid schedules by course necessity, user priorities, downstream prerequisites and fit to the target load.
 
 The recommendation remains explainable: the UI shows selected credits, high-necessity courses, risk count and downstream unlock value before the user applies it to plan A/B/C.
 
@@ -73,7 +73,7 @@ Portfolio case study: [`docs/case-study.md`](docs/case-study.md)
 
 ## Privacy model
 
-The current repository tree contains sanitized curriculum/demo data only. Personal grades, completed-course states, recognition decisions and schedules belong in browser LocalStorage or ignored local export folders. `courseCode` is a stable application identifier; `officialCourseCode` is separate and only populated when independently verified.
+The repository ships with sanitized curriculum and demo data. Personal grades, course progress, recognition decisions and schedules stay in browser LocalStorage or ignored local export folders. `courseCode` identifies records in the app; `officialCourseCode` records verified course codes.
 
 ## Verification
 
