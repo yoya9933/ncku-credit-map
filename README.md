@@ -10,7 +10,7 @@ Rule-based academic planning and graduation decision-support system for NCKU Hyd
 
 ## Why this project exists
 
-Degree planning is not only about adding credits. A feasible semester depends on official required-course identity, general-education subrules, prerequisites, recognition caps, timetable conflicts, department-elective minimums, GPA risk and course-load limits. This project turns those interacting rules into explicit, testable decisions.
+Degree planning combines credit totals with interacting graduation rules. A feasible semester depends on official required-course identity, general-education subrules, prerequisites, recognition caps, timetable conflicts, department-elective minimums, GPA risk and course-load limits. This project turns those interacting rules into explicit, testable decisions.
 
 ## Official 114-entry graduation model
 
@@ -30,7 +30,7 @@ The v1.2 engine follows the department's official 114-entry checklist and requir
 - PE completed for four semesters.
 - English graduation gate satisfied through the department-recognized B2 / remedial-English path.
 
-The department also states that the first attempt of department-required courses must be a course offered by the department. The application surfaces this as a manual check because local course-state data alone cannot prove the offering authority.
+The department also states that the first attempt of department-required courses must be a course offered by the department. The application surfaces this as an explicit manual check in the graduation review.
 
 Official sources are encoded in `curriculum.js` under `OFFICIAL_RULE_SOURCES`.
 
@@ -85,15 +85,15 @@ The suite includes syntax checks, ESLint, formatting checks, legacy regressions,
 
 ## Run locally
 
-No build step is required. Serve the repository as static files with any local HTTP server and open `index.html`. Open `demo.html` to load the sanitized portfolio state.
+The app runs directly as static files. Serve the repository with any local HTTP server and open `index.html`. Open `demo.html` to load the sanitized portfolio state.
 
 ## Deployment
 
-`.github/workflows/pages.yml` publishes the static site through GitHub Pages after pushes to `main`. If Pages has never been enabled for the repository, GitHub may require selecting **GitHub Actions** once under **Settings → Pages → Build and deployment**.
+`.github/workflows/pages.yml` publishes the static site through GitHub Pages after pushes to `main`. First-time Pages setup: select **GitHub Actions** under **Settings → Pages → Build and deployment**.
 
-## Data trust boundary
+## Data sources
 
-Stable graduation rules are encoded from official NCKU sources. Semester offerings, teachers, rooms and registration conditions can change and must still be checked against the official NCKU course query before registration. User-added general-education classifications and department-elective flags are treated as user-supplied recognition data.
+Stable graduation rules are encoded from official NCKU sources. Semester offerings, teachers, rooms and registration conditions are checked against the official NCKU course query before registration. User-added general-education classifications and department-elective flags carry user-supplied recognition data.
 
 ## Version
 
