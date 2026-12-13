@@ -2,6 +2,8 @@
 
 [![verify](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml/badge.svg)](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml)
 
+成大水利及海洋工程學系學分規劃與畢業決策支援系統：把必修、通識子規則、先修鏈、學分上限與課表衝突變成可測試的規則引擎。
+
 Rule-based academic planning and graduation decision-support system for NCKU Hydraulic and Ocean Engineering.
 
 **Portfolio demo:** https://yoya9933.github.io/ncku-credit-map/demo.html
