@@ -1,10 +1,10 @@
 # NCKU Credit Map
 
-[![verify](https://github.com/yoya9933/ncku-credit-map_202606210334_XY/actions/workflows/verify.yml/badge.svg)](https://github.com/yoya9933/ncku-credit-map_202606210334_XY/actions/workflows/verify.yml)
+[![verify](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml/badge.svg)](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml)
 
 Rule-based academic planning and graduation decision-support system for NCKU Hydraulic and Ocean Engineering.
 
-**Portfolio demo:** https://yoya9933.github.io/ncku-credit-map_202606210334_XY/demo.html
+**Portfolio demo:** https://yoya9933.github.io/ncku-credit-map/demo.html
 
 ## Why this project exists
 
