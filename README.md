@@ -1,104 +1,109 @@
+<div align="center">
+
 # NCKU Credit Map
 
+**成大水利及海洋工程學系學分規劃與畢業決策支援系統**<br />
+*Rule-based academic planning and graduation decision-support system for NCKU Hydraulic and Ocean Engineering.*
+
+[![Live Demo](https://img.shields.io/badge/Portfolio%20Demo-GitHub%20Pages-0ea5e9?style=for-the-badge&logo=githubpages&logoColor=white)](https://yoya9933.github.io/ncku-credit-map/demo.html)
 [![verify](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml/badge.svg)](https://github.com/yoya9933/ncku-credit-map/actions/workflows/verify.yml)
+![Version](https://img.shields.io/badge/version-1.2.0-6366f1?style=flat-square)
+![JavaScript](https://img.shields.io/badge/JavaScript-ES%20Modules-F7DF1E?style=flat-square&logo=javascript&logoColor=black)
+![License](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)
 
-成大水利及海洋工程學系學分規劃與畢業決策支援系統：把必修、通識子規則、先修鏈、學分上限與課表衝突變成可測試的規則引擎。
+</div>
 
-Rule-based academic planning and graduation decision-support system for NCKU Hydraulic and Ocean Engineering.
+---
 
-**Portfolio demo:** https://yoya9933.github.io/ncku-credit-map/demo.html
+## Why This Project Exists
 
-## Why this project exists
+Degree planning combines credit totals with interacting graduation rules. A feasible semester depends on official required-course identity, general-education subrules, prerequisites, recognition caps, timetable conflicts, department-elective minimums, GPA risk, and course-load limits. **NCKU Credit Map** turns those interacting rules into explicit, testable decisions — running entirely as a zero-build static web app.
 
-Degree planning combines credit totals with interacting graduation rules. A feasible semester depends on official required-course identity, general-education subrules, prerequisites, recognition caps, timetable conflicts, department-elective minimums, GPA risk and course-load limits. This project turns those interacting rules into explicit, testable decisions.
+---
 
-## Official 114-entry graduation model
+## Official 114-Entry Graduation Model
 
-The v1.2 engine follows the department's official 114-entry checklist and required-course table:
+The `v1.2` engine follows the department's official 114-entry checklist and required-course table (official sources are encoded in `curriculum.js` under `OFFICIAL_RULE_SOURCES`):
 
-- 135 total graduation credits.
-- 71 credits from the 30 canonical professional-required courses.
-- 4 design-required credits from two of the four official design courses; extra completed design credits move into electives.
-- Hydraulic and Ocean Engineering Introduction: 1-credit required-elective course with a required course record.
-- 28 general-education credits with explicit subrules:
-  - 4 credits basic Chinese + 4 credits foreign language.
-  - 1 credit Exploring Tainan.
-  - at least three of the five general-education domains; domain credits are capped at 18.
-  - Natural and Engineering Science: at most one course recognized.
-  - Fusion General Education: at least 1 credit, capped at 15; Life Practice is capped at 4 credits.
-- 31 open-elective credits, including at least 10 department-elective credits.
-- PE completed for four semesters.
-- English graduation gate satisfied through the department-recognized B2 / remedial-English path.
+| Requirement | Official Rule |
+| --- | --- |
+| **Total Graduation Credits** | **135** credits |
+| **Professional Required** | **71** credits across the 30 canonical professional-required courses |
+| **Design Required** | **4** credits from 2 of the 4 official design courses (extra completed design credits roll into electives) |
+| **Department Intro** | **1** credit — Hydraulic and Ocean Engineering Introduction (required-elective with required course record) |
+| **General Education** | **28** credits: 4 Basic Chinese + 4 Foreign Language + 1 Exploring Tainan; ≥ 3 of 5 domains (domain credits capped at 18); Natural & Engineering Science max 1 course recognized; Fusion GE ≥ 1 credit (capped at 15); Life Practice capped at 4 credits |
+| **Open Electives** | **31** credits, including **≥ 10** department-elective credits |
+| **Non-Credit Gates** | PE completed for 4 semesters + English graduation gate (department-recognized B2 / remedial-English path) |
 
-The department also states that the first attempt of department-required courses must be a course offered by the department. The application surfaces this as an explicit manual check in the graduation review.
+> **Manual Review Note:** The department states that the first attempt of department-required courses must be offered by the department. The app surfaces this as an explicit manual check in the graduation review.
 
-Official sources are encoded in `curriculum.js` under `OFFICIAL_RULE_SOURCES`.
+---
 
-## Core capabilities
+## Core Capabilities
 
-- Graduation engine that matches official professional requirements by canonical course ID.
-- General-education rule engine that checks credits, domains and recognition caps.
-- Structured AND/OR prerequisite eligibility and automatic timetable conflict detection.
-- Official prerequisite score thresholds for the 114-entry required-course table.
-- A/B/C plan validation and explainable automatic current-term planner.
-- NCKU 4.3 GPA projection limited to incomplete courses in the selected semester.
-- Full local course CRUD, including general-education classification and AND/OR prerequisite editing.
-- JSON backup and CSV import/export with `generalSubarea` preservation.
-- Five-step LocalStorage undo snapshots.
-- Responsive mobile UI and print-friendly graduation progress.
+- **Official Graduation Engine**: Matches professional requirements by canonical course ID and enforces general-education credits, domain diversity, and recognition caps.
+- **Prerequisites & Conflict Detection**: Structured `AND`/`OR` prerequisite eligibility, official 114-entry score thresholds, and automatic timetable conflict checks.
+- **Explainable Automatic Planner**: Filters candidate schedules by credit limits, prerequisites, timetable conflicts, and risk thresholds; ranks valid schedules by course necessity, user priorities, downstream prerequisite unlock value, and target load fit before applying to Plan A/B/C.
+- **GPA & Data Portability**: NCKU 4.3 GPA projection scoped to incomplete courses in the selected semester, full local course CRUD, JSON backup, CSV import/export with `generalSubarea` preservation, and 5-step LocalStorage undo snapshots.
+- **Accessible & Print-Ready**: Responsive mobile layout and print-friendly graduation progress view.
 
-## Automatic planner
+---
 
-The planner filters schedules by credit limits, prerequisites, timetable conflicts and risk thresholds. It ranks valid schedules by course necessity, user priorities, downstream prerequisites and fit to the target load.
-
-The recommendation remains explainable: the UI shows selected credits, high-necessity courses, risk count and downstream unlock value before the user applies it to plan A/B/C.
-
-## Architecture
+## Project Structure
 
 ```text
-curriculum.js        official/stable curriculum facts + rule sources
-term-data.js         semester-specific offerings / teachers / rooms / slots
-app-core.js          graduation rules, prerequisites, conflicts, GPA, imports
-auto-planner.js      deterministic constraint search and plan ranking
-app-ui.js            LocalStorage, snapshots, CRUD and rendering
-auto-planner-ui.js   planner controls and recommendation application
-index.html           application shell
-demo.html            sanitized portfolio-demo bootstrap
-demo-state.json      non-personal demo overrides
+ncku-credit-map/
+├── curriculum.js                   # Official/stable curriculum facts + OFFICIAL_RULE_SOURCES
+├── term-data.js                    # Semester-specific offerings, teachers, rooms, and time slots
+├── app-core.js                     # Graduation rules, prerequisites, conflicts, GPA, and imports
+├── auto-planner.js                 # Deterministic constraint search and plan ranking
+├── app-ui.js                       # LocalStorage state, undo snapshots, CRUD, and UI rendering
+├── auto-planner-ui.js              # Planner controls and recommendation application
+├── quality-ui.js                   # UI quality and diagnostic helpers
+├── index.html                      # Main application shell
+├── demo.html                       # Sanitized portfolio-demo bootstrap
+├── demo-state.json                 # Non-personal demo state overrides
+├── docs/
+│   ├── architecture.md             # Detailed architecture notes
+│   └── case-study.md               # Portfolio case study
+├── *.test.mjs                      # Rule, E2E graduation, planner, demo, and accessibility tests
+└── .github/workflows/
+    ├── verify.yml                  # CI syntax, lint, format, and test verification
+    └── pages.yml                   # GitHub Pages automatic deployment
 ```
 
-Detailed architecture: [`docs/architecture.md`](docs/architecture.md)
+---
 
-Portfolio case study: [`docs/case-study.md`](docs/case-study.md)
+## Quick Start & Verification
 
-## Privacy model
+### Run Locally
+The app runs directly as static files with no build step required. Serve the repository root with any local HTTP server (e.g. `npx serve .` or `python -m http.server`) and open:
+- `index.html` — full local workspace
+- `demo.html` — sanitized portfolio demo state
 
-The repository ships with sanitized curriculum and demo data. Personal grades, course progress, recognition decisions and schedules stay in browser LocalStorage or ignored local export folders. `courseCode` identifies records in the app; `officialCourseCode` records verified course codes.
-
-## Verification
+### Verify & Test
 
 ```bash
-npm run verify
+npm install
+npm run verify   # Runs check + ESLint + Prettier check + all 7 Node.js test suites
 ```
 
-The suite includes syntax checks, ESLint, formatting checks, legacy regressions, dedicated official-rule tests, a complete 135-credit graduation-readiness end-to-end case, prerequisite thresholds/OR conditions, timetable conflicts, CRUD integrity, CSV safety, GPA conversion, auto-planner constraints, accessibility checks and sanitized demo loading.
+Individual scripts:
+- `npm run check` — Node.js syntax checks across all JS modules
+- `npm run lint` — ESLint check
+- `npm run format:check` — Prettier formatting check
+- `npm test` — Legacy regressions, official 114-entry rule tests, complete 135-credit graduation E2E test, auto-planner constraints, demo state, accessibility, and quality tests
 
-## Run locally
+---
 
-The app runs directly as static files. Serve the repository with any local HTTP server and open `index.html`. Open `demo.html` to load the sanitized portfolio state.
+## Deployment & Privacy Model
 
-## Deployment
+- **GitHub Pages**: `.github/workflows/pages.yml` automatically publishes the static site on pushes to `main` (select **GitHub Actions** under **Settings → Pages → Build and deployment** for first-time setup).
+- **Privacy by Design**: The repository ships only with sanitized curriculum and demo data. Personal grades, course progress, recognition decisions, and schedules remain strictly in browser `LocalStorage` or ignored local export folders. `courseCode` identifies records in the app; `officialCourseCode` records verified course codes.
 
-`.github/workflows/pages.yml` publishes the static site through GitHub Pages after pushes to `main`. First-time Pages setup: select **GitHub Actions** under **Settings → Pages → Build and deployment**.
+---
 
-## Data sources
+## Version & License
 
-Stable graduation rules are encoded from official NCKU sources. Semester offerings, teachers, rooms and registration conditions are checked against the official NCKU course query before registration. User-added general-education classifications and department-elective flags carry user-supplied recognition data.
-
-## Version
-
-`1.2.0` — official 114 graduation-rule hardening. See [`CHANGELOG.md`](CHANGELOG.md).
-
-## License
-
-MIT License.
+- **Version**: `1.2.0` — official 114 graduation-rule hardening. See [`CHANGELOG.md`](./CHANGELOG.md).
+- **License**: [MIT License](./LICENSE).
