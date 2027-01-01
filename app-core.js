@@ -287,18 +287,24 @@ export function validateCourseCollection(inputCourses) {
   return { valid: errors.length === 0, errors, courses };
 }
 
-export function upsertCourse(inputCourses, inputCourse) {
+function applyUpsertCourse(inputCourses, inputCourse, enforceLimit) {
   const course = normalizeCourse(inputCourse);
   if (!course.id || !course.courseName) throw new Error("課程需要 id 與課程名稱。");
-  const exists = inputCourses.some((item) => normalizeCourse(item).id === course.id);
+  const normalizedInput = inputCourses.map(normalizeCourse);
+  const exists = normalizedInput.some((item) => item.id === course.id);
+  if (!exists && enforceLimit && normalizedInput.length >= MAX_IMPORT_COURSES) {
+    throw new Error(`課程數量已達上限 ${MAX_IMPORT_COURSES} 門，無法新增。`);
+  }
   const next = exists
-    ? inputCourses.map((item) =>
-        normalizeCourse(item).id === course.id ? course : normalizeCourse(item),
-      )
-    : [...inputCourses.map(normalizeCourse), course];
+    ? normalizedInput.map((item) => (item.id === course.id ? course : item))
+    : [...normalizedInput, course];
   const check = validateCourseCollection(next);
   if (!check.valid) throw new Error(check.errors.join("；"));
   return check.courses;
+}
+
+export function upsertCourse(inputCourses, inputCourse) {
+  return applyUpsertCourse(inputCourses, inputCourse, true);
 }
 
 export function deleteCourse(inputCourses, id) {
@@ -978,7 +984,7 @@ export function importBackupPayload(currentState, payload) {
 
 export function mergeCsvIntoState(currentCourses, text) {
   const merged = importCoursesFromCsv(text).reduce(
-    (courses, course) => upsertCourse(courses, course),
+    (courses, course) => applyUpsertCourse(courses, course, false),
     currentCourses,
   );
   if (merged.length > MAX_IMPORT_COURSES) {

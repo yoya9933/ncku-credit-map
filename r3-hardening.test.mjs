@@ -17,6 +17,7 @@ import {
   parseCsv,
   sanitizePlainData,
   serializeBackup,
+  upsertCourse,
 } from "./app-core.js";
 
 const legacyPayload = {
@@ -261,6 +262,37 @@ const fullCourses = Array.from({ length: MAX_IMPORT_COURSES }, (_, index) =>
   }),
 );
 const fullCoursesSnapshot = JSON.stringify(fullCourses);
+const updatedAtCap = upsertCourse(fullCourses, {
+  id: "full-0",
+  courseCode: "FULL-0",
+  courseName: "更新滿載課程",
+  credits: 2,
+  requirementGroup: "elective",
+});
+assert.equal(updatedAtCap.length, MAX_IMPORT_COURSES);
+assert.equal(updatedAtCap.find((course) => course.id === "full-0").courseName, "更新滿載課程");
+assert.equal(JSON.stringify(fullCourses), fullCoursesSnapshot);
+assert.throws(
+  () =>
+    upsertCourse(fullCourses, {
+      id: "full-overflow",
+      courseCode: "FULL-OVERFLOW",
+      courseName: "超量新增課程",
+      credits: 1,
+      requirementGroup: "elective",
+    }),
+  /課程數量已達上限 2000 門/,
+);
+assert.equal(JSON.stringify(fullCourses), fullCoursesSnapshot);
+const almostFull = fullCourses.slice(0, MAX_IMPORT_COURSES - 1);
+const filledCourses = upsertCourse(almostFull, {
+  id: "full-last",
+  courseCode: "FULL-LAST",
+  courseName: "補滿課程",
+  credits: 1,
+  requirementGroup: "elective",
+});
+assert.equal(filledCourses.length, MAX_IMPORT_COURSES);
 assert.throws(
   () =>
     mergeCsvIntoState(
@@ -350,6 +382,8 @@ assert.match(appUi, /event\.key === "Escape"/);
 assert.match(appUi, /restoreDialogFocus/);
 assert.match(appUi, /importBackupPayload/);
 assert.match(appUi, /mergeCsvIntoState/);
+assert.match(appUi, /MAX_IMPORT_COURSES/);
+assert.match(appUi, /課程數量已達上限/);
 assert.match(css, /@media print/);
 assert.match(css, /@page\{margin:14mm/);
 assert.match(css, /thead\{display:table-header-group\}/);

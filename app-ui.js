@@ -2,6 +2,7 @@ import {
   APP_CONFIG,
   COURSE_STATUSES,
   DECISIONS,
+  MAX_IMPORT_COURSES,
   PLAN_CONFIG,
   REQUIREMENT_GROUPS,
   REQUIREMENTS,
@@ -646,6 +647,13 @@ function submitEditor(event) {
     source: existing?.source || "user",
     verifiedAt: existing?.verifiedAt || "",
   };
+  if (!existing && state.courses.length >= MAX_IMPORT_COURSES) {
+    setStatus(
+      `課程數量已達上限 ${MAX_IMPORT_COURSES} 門，請先刪除部分課程後再新增。`,
+      true,
+    );
+    return;
+  }
   const saved = mutate(`${existing ? "編輯" : "新增"} ${draft.courseName}`, () => {
     state.courses = upsertCourse(state.courses, draft);
   });
