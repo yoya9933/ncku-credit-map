@@ -85,14 +85,14 @@ The app runs directly as static files with no build step required. Serve the rep
 
 ```bash
 npm install
-npm run verify   # Runs check + ESLint + Prettier check + all 7 Node.js test suites
+npm run verify   # Runs check + ESLint + Prettier check + all 9 Node.js test suites
 ```
 
 Individual scripts:
 - `npm run check` — Node.js syntax checks across all JS modules
 - `npm run lint` — ESLint check
 - `npm run format:check` — Prettier formatting check
-- `npm test` — Legacy regressions, official 114-entry rule tests, complete 135-credit graduation E2E test, auto-planner constraints, demo state, accessibility, and quality tests
+- `npm test` — Legacy regressions, official 114-entry rule tests, complete 135-credit graduation E2E test, auto-planner constraints, demo state, hardening and curriculum data-integrity tests, accessibility, and quality tests
 
 ---
 

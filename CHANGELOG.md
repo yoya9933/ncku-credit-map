@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — Data hardening
+
+- Hardened course normalization and backup/CSV import against malformed records, corrupted versions and unsafe spreadsheet formulas.
+- Deduplicated completed courses across core, design and general-education calculations; enforced the two-course design minimum and category credit caps.
+- Added safer snapshot/undo and import rollback behavior, retake-aware prerequisite checks, finite auto-planner option validation, fresh-load planner fallback, centered dialogs, responsive overflow handling and the missing loading spinner.
+- Added hardening regression and curriculum data-integrity test suites.
+
 ## 1.2.0 — Official 114 rule hardening
 
 - Rebuilt graduation readiness around the official 114-entry NCKU Hydraulic and Ocean Engineering checklist.

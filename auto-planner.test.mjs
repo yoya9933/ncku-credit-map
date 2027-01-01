@@ -39,5 +39,13 @@ assert.equal(onlyBlocked.candidateCount, 0);
 assert.equal(onlyBlocked.plans.length, 0);
 
 assert.throws(() => generateAutoPlans(courses, { minCredits: 18, targetCredits: 15, maxCredits: 12 }), /不合法/);
+assert.throws(
+  () => generateAutoPlans(courses, { minCredits: 0, targetCredits: 3, maxCredits: 3, maxAverageRisk: NaN }),
+  /不合法/,
+);
+assert.throws(
+  () => generateAutoPlans(courses, { minCredits: 0, targetCredits: 3, maxCredits: Infinity }),
+  /不合法/,
+);
 
 console.log("auto planner regression tests passed");

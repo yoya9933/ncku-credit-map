@@ -1,4 +1,9 @@
-import { APP_CONFIG, normalizeCourse } from "./app-core.js";
+import {
+  APP_CONFIG,
+  createCleanDefaultState,
+  normalizeCourse,
+  parseBackupPayload,
+} from "./app-core.js";
 import { generateAutoPlans } from "./auto-planner.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -7,10 +12,11 @@ const el = (tag, text, className) => { const node = document.createElement(tag);
 function loadCourses() {
   try {
     const raw = localStorage.getItem(APP_CONFIG.storageKey);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed.courses) ? parsed.courses.map(normalizeCourse) : [];
-  } catch { return []; }
+    if (!raw) return createCleanDefaultState().courses;
+    return parseBackupPayload(raw).courses.map(normalizeCourse);
+  } catch {
+    return createCleanDefaultState().courses;
+  }
 }
 
 function readOptions() {
@@ -25,13 +31,35 @@ function readOptions() {
 }
 
 function savePlan(plan, planKey) {
-  const raw = localStorage.getItem(APP_CONFIG.storageKey);
-  if (!raw) return;
-  const state = JSON.parse(raw);
-  const picked = new Set(plan.courses.map((course) => course.id));
-  state.courses = state.courses.map(normalizeCourse).map((course) => ({ ...course, [planKey]: picked.has(course.id) }));
-  localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(state));
-  location.reload();
+  try {
+    const raw = localStorage.getItem(APP_CONFIG.storageKey);
+    const state = raw ? parseBackupPayload(raw) : createCleanDefaultState();
+    let items;
+    try {
+      const snapshots = JSON.parse(localStorage.getItem(APP_CONFIG.snapshotKey) || "[]");
+      items = Array.isArray(snapshots) ? snapshots : [];
+    } catch {
+      items = [];
+    }
+    const snapshotState = { ...state, courses: state.courses };
+    items.push({
+      at: new Date().toISOString(),
+      reason: `套用 ${planKey.toUpperCase()} 前`,
+      state: snapshotState,
+    });
+    localStorage.setItem(
+      APP_CONFIG.snapshotKey,
+      JSON.stringify(items.slice(-APP_CONFIG.maxSnapshots)),
+    );
+    const picked = new Set(plan.courses.map((course) => course.id));
+    state.courses = state.courses
+      .map(normalizeCourse)
+      .map((course) => ({ ...course, [planKey]: picked.has(course.id) }));
+    localStorage.setItem(APP_CONFIG.storageKey, JSON.stringify(state));
+    location.reload();
+  } catch (error) {
+    $("#autoPlanStatus").textContent = `套用失敗：${error.message}`;
+  }
 }
 
 function render() {

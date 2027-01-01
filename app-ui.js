@@ -75,9 +75,9 @@ function writeSnapshots(items) {
   }
 }
 
-function snapshot(reason) {
+function snapshot(reason, snapshotState = state) {
   const items = readSnapshots();
-  items.push({ at: new Date().toISOString(), reason, state });
+  items.push({ at: new Date().toISOString(), reason, state: snapshotState });
   writeSnapshots(items);
   renderSnapshotStatus();
 }
@@ -89,34 +89,60 @@ function undo() {
     setStatus("目前沒有可復原的快照。", true);
     return;
   }
-  state = parseBackupPayload(last.state);
-  writeSnapshots(items);
-  save();
-  render();
-  setStatus(`已復原：${last.reason}`);
+  try {
+    const restored = parseBackupPayload(last.state);
+    writeSnapshots(items);
+    state = restored;
+    save();
+    render();
+    setStatus(`已復原：${last.reason}`);
+  } catch (error) {
+    writeSnapshots(items);
+    renderSnapshotStatus();
+    setStatus(`快照已損毀，無法復原：${error.message}`, true);
+  }
+}
+
+function safeStore(key, value) {
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRead(key) {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function load() {
   if (!storage) return;
-  const current = storage.getItem(APP_CONFIG.storageKey);
+  const current = safeRead(APP_CONFIG.storageKey);
   if (current) {
     try {
       state = parseBackupPayload(current);
       return;
     } catch {
-      storage.setItem(`${APP_CONFIG.storageKey}-corrupt-${Date.now()}`, current);
+      safeStore(`${APP_CONFIG.storageKey}-corrupt-${Date.now()}`, current);
       setStatus("目前資料格式異常，原始內容已保留為 recovery 備份。", true);
     }
   }
-  const legacy = storage.getItem(APP_CONFIG.legacyStorageKey);
+  const legacy = safeRead(APP_CONFIG.legacyStorageKey);
   if (!legacy) return;
   try {
     state = parseBackupPayload(legacy);
-    storage.setItem(`${APP_CONFIG.legacyStorageKey}-pre-v2-backup`, legacy);
+    safeStore(`${APP_CONFIG.legacyStorageKey}-pre-v2-backup`, legacy);
     save();
     setStatus("已從 V1 遷移到 V2；舊資料已保留備份。");
   } catch {
-    storage.setItem(`${APP_CONFIG.legacyStorageKey}-corrupt-${Date.now()}`, legacy);
+    safeStore(`${APP_CONFIG.legacyStorageKey}-corrupt-${Date.now()}`, legacy);
     setStatus("舊資料格式異常，已保留原始備份。", true);
   }
 }
@@ -272,7 +298,9 @@ function renderCourses() {
     });
     const statusTd = document.createElement("td");
     statusTd.dataset.label = "狀態";
-    statusTd.append(fieldSelect(COURSE_STATUSES, course.status, "status"));
+    const statusSelect = fieldSelect(COURSE_STATUSES, course.status, "status");
+    statusSelect.setAttribute("aria-label", `${course.courseName} 狀態`);
+    statusTd.append(statusSelect);
     tr.append(statusTd);
     const gradeTd = document.createElement("td");
     gradeTd.dataset.label = "成績";
@@ -280,6 +308,7 @@ function renderCourses() {
     grade.value = course.grade;
     grade.placeholder = "實際";
     grade.dataset.field = "grade";
+    grade.setAttribute("aria-label", `${course.courseName} 實際成績`);
     gradeTd.append(grade);
     tr.append(gradeTd);
     const expectedTd = document.createElement("td");
@@ -288,11 +317,14 @@ function renderCourses() {
     expected.value = course.expectedGrade;
     expected.placeholder = "預估";
     expected.dataset.field = "expectedGrade";
+    expected.setAttribute("aria-label", `${course.courseName} 預估成績`);
     expectedTd.append(expected);
     tr.append(expectedTd);
     const decisionTd = document.createElement("td");
     decisionTd.dataset.label = "決策";
-    decisionTd.append(fieldSelect(DECISIONS, course.decision, "decision"));
+    const decisionSelect = fieldSelect(DECISIONS, course.decision, "decision");
+    decisionSelect.setAttribute("aria-label", `${course.courseName} 決策`);
+    decisionTd.append(decisionSelect);
     tr.append(decisionTd);
     ["planA", "planB", "planC"].forEach((field) => {
       const td = document.createElement("td");
@@ -301,6 +333,7 @@ function renderCourses() {
       input.type = "checkbox";
       input.checked = course[field];
       input.dataset.field = field;
+      input.setAttribute("aria-label", `${course.courseName} ${field.toUpperCase()} 方案`);
       td.append(input);
       tr.append(td);
     });
@@ -374,17 +407,30 @@ function render() {
   renderSnapshotStatus();
 }
 
+function cloneState(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
 function mutate(reason, operation) {
-  snapshot(reason);
-  operation();
+  const previous = cloneState(state);
+  try {
+    operation();
+  } catch (error) {
+    state = previous;
+    setStatus(error.message, true);
+    return false;
+  }
+  snapshot(reason, previous);
   save();
   render();
+  return true;
 }
 
 function updateCourse(id, field, target) {
   const value = target.type === "checkbox" ? target.checked : target.value;
   mutate(`修改課程 ${id}`, () => {
     const course = state.courses.map(normalizeCourse).find((item) => item.id === id);
+    if (!course) throw new Error("找不到要修改的課程。");
     state.courses = upsertCourse(state.courses, { ...course, [field]: value });
   });
 }
@@ -473,15 +519,12 @@ function submitEditor(event) {
     source: existing?.source || "user",
     verifiedAt: existing?.verifiedAt || "",
   };
-  try {
-    mutate(`${existing ? "編輯" : "新增"} ${draft.courseName}`, () => {
-      state.courses = upsertCourse(state.courses, draft);
-    });
-    $("#courseDialog").close();
-    setStatus(`已${existing ? "更新" : "新增"} ${draft.courseName}。`);
-  } catch (error) {
-    setStatus(error.message, true);
-  }
+  const saved = mutate(`${existing ? "編輯" : "新增"} ${draft.courseName}`, () => {
+    state.courses = upsertCourse(state.courses, draft);
+  });
+  if (!saved) return;
+  $("#courseDialog").close();
+  setStatus(`已${existing ? "更新" : "新增"} ${draft.courseName}。`);
 }
 
 function download(filename, content, type) {
@@ -491,12 +534,13 @@ function download(filename, content, type) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function readFile(file, onLoad) {
   const reader = new FileReader();
   reader.onload = () => onLoad(reader.result);
+  reader.onerror = () => setStatus("讀取檔案失敗，請確認檔案可存取。", true);
   reader.readAsText(file, "utf-8");
 }
 
@@ -541,8 +585,9 @@ function bind() {
     if (!file) return;
     readFile(file, (text) => {
       try {
+        const importedState = parseBackupPayload(text);
         snapshot("匯入 JSON 前");
-        state = parseBackupPayload(text);
+        state = importedState;
         save();
         render();
         setStatus(`已匯入 ${state.courses.length} 門課。`);
@@ -558,12 +603,13 @@ function bind() {
     readFile(file, (text) => {
       try {
         const imported = importCoursesFromCsv(text);
-        snapshot("匯入 CSV 前");
         let courses = state.courses;
         imported.forEach((course) => {
           courses = upsertCourse(courses, course);
         });
-        state.courses = courses;
+        const merged = courses;
+        snapshot("匯入 CSV 前");
+        state.courses = merged;
         save();
         render();
         setStatus(`CSV 已合併 ${imported.length} 門課。`);

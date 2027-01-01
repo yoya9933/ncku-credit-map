@@ -21,8 +21,12 @@ function unlockCounts(courses) {
   return counts;
 }
 
-export function explainPlan(selected, allCourses, targetCredits) {
-  const unlocks = unlockCounts(allCourses);
+export function explainPlan(
+  selected,
+  allCourses,
+  targetCredits,
+  unlocks = unlockCounts(allCourses),
+) {
   const totalCredits = selected.reduce((sum, course) => sum + course.credits, 0);
   const highNeed = selected.filter((course) => course.necessityScore >= 4).length;
   const highRisk = selected.filter((course) => course.riskScore >= 4).length;
@@ -36,8 +40,7 @@ export function explainPlan(selected, allCourses, targetCredits) {
   return reasons;
 }
 
-function scorePlan(selected, allCourses, options) {
-  const unlocks = unlockCounts(allCourses);
+function scorePlan(selected, options, unlocks) {
   const credits = selected.reduce((sum, course) => sum + course.credits, 0);
   const averageRisk = selected.length ? selected.reduce((sum, course) => sum + course.riskScore, 0) / selected.length : 0;
   const highRisk = selected.filter((course) => course.riskScore >= 4).length;
@@ -57,13 +60,30 @@ export function generateAutoPlans(inputCourses, options = {}) {
     maxCredits: Number(options.maxCredits ?? 18),
     maxAverageRisk: Number(options.maxAverageRisk ?? 3.5),
     maxHighRisk: Number(options.maxHighRisk ?? 2),
-    limit: Math.max(1, Number(options.limit ?? 3)),
+    limit: Math.max(1, Math.floor(Number(options.limit ?? 3))),
   };
-  if (settings.minCredits < 0 || settings.maxCredits < settings.minCredits || settings.targetCredits < settings.minCredits || settings.targetCredits > settings.maxCredits) {
+  const numeric = [
+    settings.minCredits,
+    settings.targetCredits,
+    settings.maxCredits,
+    settings.maxAverageRisk,
+    settings.maxHighRisk,
+    settings.limit,
+  ];
+  if (
+    !numeric.every((value) => Number.isFinite(value)) ||
+    settings.minCredits < 0 ||
+    settings.maxCredits < settings.minCredits ||
+    settings.targetCredits < settings.minCredits ||
+    settings.targetCredits > settings.maxCredits ||
+    settings.maxAverageRisk < 0 ||
+    settings.maxHighRisk < 0
+  ) {
     throw new Error("自動排課的學分範圍設定不合法。");
   }
 
   const courses = inputCourses.map(normalizeCourse);
+  const unlocks = unlockCounts(courses);
   const pool = courses
     .filter((course) => !isCompleted(course) && course.term === settings.term && course.credits > 0)
     .filter((course) => getEligibility(course, courses).eligible)
@@ -87,8 +107,8 @@ export function generateAutoPlans(inputCourses, options = {}) {
         totalCredits: credits,
         averageRisk: round1(averageRisk),
         highRisk,
-        score: round1(scorePlan(picked, courses, settings)),
-        reasons: explainPlan(picked, courses, settings.targetCredits),
+        score: round1(scorePlan(picked, settings, unlocks)),
+        reasons: explainPlan(picked, courses, settings.targetCredits, unlocks),
       });
       return;
     }
