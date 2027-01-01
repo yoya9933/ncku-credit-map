@@ -49,7 +49,7 @@
       </div>
       <div id="dashboard" class="dashboard-grid" aria-live="polite"></div>
       <ul id="ruleSummary" class="analysis-block"></ul>
-      <p id="snapshotStatus" class="muted"></p>
+      <p id="snapshotStatus" class="muted" role="status" aria-live="polite"></p>
     </section>
 
     <section class="section" aria-labelledby="term-planning-heading">
@@ -73,7 +73,7 @@
         <label><span>最高平均風險</span><input id="autoMaxRisk" type="number" min="1" max="5" step="0.1" value="3.5"></label>
         <label><span>最多高風險課</span><input id="autoHighRisk" type="number" min="0" max="10" value="2"></label>
       </div>
-      <p id="autoPlanStatus" class="muted" aria-live="polite"></p>
+      <p id="autoPlanStatus" class="muted" role="status" aria-live="polite" aria-atomic="true"></p>
       <div id="autoPlanResults" class="decision-plan-grid"></div>
     </section>
 
@@ -87,7 +87,7 @@
       <div class="gpa-grid">
         <label><span>目前累積 GPA</span><input id="currentGpa" type="number" min="0" max="4.3" step="0.01" placeholder="例如 3.20"></label>
         <label><span>目前已計 GPA 學分</span><input id="currentGpaCredits" type="number" min="0" step="1" placeholder="例如 40"></label>
-        <div class="panel"><strong>模擬結果</strong><p id="gpaResult" class="muted" aria-live="polite"></p></div>
+        <div class="panel"><strong>模擬結果</strong><p id="gpaResult" class="muted" role="status" aria-live="polite" aria-atomic="true"></p></div>
       </div>
     </section>
 
@@ -111,11 +111,11 @@
         <label class="file-label"><span>匯入 CSV</span><input id="importCsv" type="file" accept="text/csv,.csv"></label>
         <button id="resetDemo" class="secondary" type="button">重置公開資料</button>
       </div>
-      <p id="status" class="status" aria-live="polite"></p>
+      <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
     </section>
   </main>
 
-  <dialog id="courseDialog" class="course-dialog" aria-labelledby="courseDialogTitle">
+  <dialog id="courseDialog" class="course-dialog" aria-modal="true" aria-labelledby="courseDialogTitle">
     <form id="courseForm" method="dialog">
       <div class="dialog-heading"><h2 id="courseDialogTitle">新增課程</h2><button id="cancelCourseEdit" class="secondary compact" type="button">關閉</button></div>
       <input name="id" type="hidden">
@@ -142,7 +142,7 @@
     </form>
   </dialog>
 
-  <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmDialogTitle" aria-describedby="confirmMessage">
+  <dialog id="confirmDialog" class="confirm-dialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmMessage">
     <form method="dialog">
       <h2 id="confirmDialogTitle">請確認</h2>
       <p id="confirmMessage"></p>

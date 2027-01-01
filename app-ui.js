@@ -15,7 +15,8 @@ import {
   decisionLabel,
   deleteCourse,
   exportCoursesToCsv,
-  importCoursesFromCsv,
+  importBackupPayload,
+  mergeCsvIntoState,
   normalizeCourse,
   parseBackupPayload,
   planStats,
@@ -411,6 +412,78 @@ function cloneState(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+const dialogOpeners = new WeakMap();
+
+function focusableWithin(dialog) {
+  return [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)].filter(
+    (node) => !node.hidden && node.getClientRects().length > 0,
+  );
+}
+
+function restoreDialogFocus(dialog) {
+  const opener = dialogOpeners.get(dialog);
+  dialogOpeners.delete(dialog);
+  if (opener && opener.isConnected && typeof opener.focus === "function") {
+    opener.focus();
+    return;
+  }
+  if (dialog.id === "courseDialog") {
+    const addButton = $("#addCourse");
+    if (addButton) {
+      addButton.focus();
+      return;
+    }
+  }
+  const main = $("#main-content");
+  if (main) main.focus({ preventScroll: true });
+}
+
+function prepareDialog(dialog) {
+  if (!dialog || dialog.dataset.keyboardBound === "true") return;
+  dialog.dataset.keyboardBound = "true";
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (dialog.open) dialog.close("cancel");
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = focusableWithin(dialog);
+    if (!items.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !dialog.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  dialog.addEventListener("close", () => restoreDialogFocus(dialog));
+}
+
+function openDialog(dialog) {
+  const opener = document.activeElement;
+  if (opener && opener !== document.body && !dialog.contains(opener)) {
+    dialogOpeners.set(dialog, opener);
+  }
+  prepareDialog(dialog);
+  if (!dialog.open) dialog.showModal();
+}
+
 function askConfirm(message) {
   const dialog = $("#confirmDialog");
   if (!dialog || typeof dialog.showModal !== "function") {
@@ -419,7 +492,9 @@ function askConfirm(message) {
   const text = $("#confirmMessage");
   if (text) text.textContent = message;
   dialog.returnValue = "";
-  dialog.showModal();
+  openDialog(dialog);
+  const cancel = $("#confirmCancel");
+  if (cancel) cancel.focus();
   return new Promise((resolve) => {
     const onClose = () => {
       dialog.removeEventListener("close", onClose);
@@ -427,6 +502,37 @@ function askConfirm(message) {
     };
     dialog.addEventListener("close", onClose);
   });
+}
+
+function persistState() {
+  if (!storage) return;
+  storage.setItem(APP_CONFIG.storageKey, JSON.stringify(state));
+}
+
+function commitState(nextState, { snapshotReason, successMessage } = {}) {
+  const previous = cloneState(state);
+  const previousStored = safeRead(APP_CONFIG.storageKey);
+  try {
+    state = nextState;
+    persistState();
+    render();
+  } catch (error) {
+    state = previous;
+    if (storage) {
+      try {
+        if (previousStored == null) storage.removeItem(APP_CONFIG.storageKey);
+        else safeStore(APP_CONFIG.storageKey, previousStored);
+      } catch {
+        // ignore storage restore errors
+      }
+    }
+    render();
+    setStatus(`匯入失敗，已還原原課表：${error.message}`, true);
+    return false;
+  }
+  if (snapshotReason) snapshot(snapshotReason, previous);
+  if (successMessage) setStatus(successMessage);
+  return true;
 }
 
 function mutate(reason, operation) {
@@ -507,7 +613,10 @@ function openEditor(course = null) {
   form.elements.countsTowardGraduation.checked = c ? c.countsTowardGraduation : true;
   form.elements.gateProgress.value = c?.gateProgress || 0;
   $("#courseDialogTitle").textContent = c ? "編輯課程" : "新增課程";
-  $("#courseDialog").showModal();
+  const dialog = $("#courseDialog");
+  openDialog(dialog);
+  const firstField = form.elements.courseCode;
+  if (firstField) firstField.focus();
 }
 
 function submitEditor(event) {
@@ -541,7 +650,7 @@ function submitEditor(event) {
     state.courses = upsertCourse(state.courses, draft);
   });
   if (!saved) return;
-  $("#courseDialog").close();
+  $("#courseDialog").close("confirm");
   setStatus(`已${existing ? "更新" : "新增"} ${draft.courseName}。`);
 }
 
@@ -583,7 +692,9 @@ function bind() {
   });
   $("#addCourse").addEventListener("click", () => openEditor());
   $("#courseForm").addEventListener("submit", submitEditor);
-  $("#cancelCourseEdit").addEventListener("click", () => $("#courseDialog").close());
+  $("#cancelCourseEdit").addEventListener("click", () =>
+    $("#courseDialog").close("cancel"),
+  );
   $("#courseSearch").addEventListener("input", (event) => {
     searchText = event.target.value.trim().toLowerCase();
     renderCourses();
@@ -602,15 +713,14 @@ function bind() {
     const file = event.target.files?.[0];
     if (!file) return;
     readFile(file, (text) => {
-      try {
-        const importedState = parseBackupPayload(text);
-        snapshot("匯入 JSON 前");
-        state = importedState;
-        save();
-        render();
-        setStatus(`已匯入 ${state.courses.length} 門課。`);
-      } catch (error) {
-        setStatus(error.message, true);
+      const result = importBackupPayload(state, text);
+      if (result.ok) {
+        commitState(result.state, {
+          snapshotReason: "匯入 JSON 前",
+          successMessage: `已匯入 ${result.state.courses.length} 門課。`,
+        });
+      } else {
+        setStatus(result.error, true);
       }
       event.target.value = "";
     });
@@ -620,17 +730,14 @@ function bind() {
     if (!file) return;
     readFile(file, (text) => {
       try {
-        const imported = importCoursesFromCsv(text);
-        let courses = state.courses;
-        imported.forEach((course) => {
-          courses = upsertCourse(courses, course);
-        });
-        const merged = courses;
-        snapshot("匯入 CSV 前");
-        state.courses = merged;
-        save();
-        render();
-        setStatus(`CSV 已合併 ${imported.length} 門課。`);
+        const merged = mergeCsvIntoState(state.courses, text);
+        commitState(
+          { ...state, courses: merged },
+          {
+            snapshotReason: "匯入 CSV 前",
+            successMessage: `CSV 已合併，目前共 ${merged.length} 門課。`,
+          },
+        );
       } catch (error) {
         setStatus(error.message, true);
       }

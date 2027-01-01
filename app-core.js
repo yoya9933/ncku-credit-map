@@ -21,6 +21,14 @@ export const REQUIREMENT_GROUPS = [
   "gate",
   "other",
 ];
+export const MAX_TEXT_LENGTH = 240;
+export const MAX_IMPORT_COURSES = 2000;
+export const CSV_BOM = "\uFEFF";
+const MAX_SANITIZE_DEPTH = 24;
+const MAX_ARRAY_ITEMS = 5000;
+const MAX_SLOTS = 100;
+const MAX_PREREQUISITES = 100;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const byCode = new Map(COURSE_CATALOG.map((course) => [course.courseCode, course]));
 const byName = new Map(COURSE_CATALOG.map((course) => [course.courseName, course]));
@@ -35,18 +43,52 @@ const bool = (value, fallback = false) => {
   if (normalized === "") return fallback;
   return [true, "true", "on", 1, "1", "yes", "是"].includes(normalized);
 };
-const clean = (value) => String(value ?? "").trim();
+const clean = (value, maxLength = MAX_TEXT_LENGTH) => {
+  const text = String(value ?? "").trim();
+  return text.length > maxLength ? text.slice(0, maxLength) : text;
+};
 const asObject = (value) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-function normalizePrerequisite(requirement) {
+export function sanitizePlainData(value, depth = 0) {
+  if (depth > MAX_SANITIZE_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => sanitizePlainData(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  if (value == null || typeof value !== "object") return value;
+  const output = {};
+  for (const key of Object.keys(value)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    const next = sanitizePlainData(value[key], depth + 1);
+    if (next === undefined) continue;
+    Object.defineProperty(output, key, {
+      value: next,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return output;
+}
+
+function normalizePrerequisite(requirement, depth = 0) {
+  if (depth > MAX_SANITIZE_DEPTH) return null;
   if (!requirement || typeof requirement !== "object" || Array.isArray(requirement)) return null;
   if (Array.isArray(requirement.anyOf)) {
-    const alternatives = requirement.anyOf.map(normalizePrerequisite).filter(Boolean);
+    const alternatives = requirement.anyOf
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => normalizePrerequisite(item, depth + 1))
+      .filter(Boolean);
     return alternatives.length ? { anyOf: alternatives } : null;
   }
   if (Array.isArray(requirement.allOf)) {
-    const items = requirement.allOf.map(normalizePrerequisite).filter(Boolean);
+    const items = requirement.allOf
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => normalizePrerequisite(item, depth + 1))
+      .filter(Boolean);
     return items.length ? { allOf: items } : null;
   }
   const courseCode = clean(requirement.courseCode);
@@ -65,10 +107,12 @@ function normalizePrerequisite(requirement) {
 }
 
 const normalizePrerequisites = (value) =>
-  (Array.isArray(value) ? value : []).map(normalizePrerequisite).filter(Boolean);
+  (Array.isArray(value) ? value.slice(0, MAX_PREREQUISITES) : [])
+    .map((item) => normalizePrerequisite(item))
+    .filter(Boolean);
 
 const normalizeSlots = (value) =>
-  (Array.isArray(value) ? value : [])
+  (Array.isArray(value) ? value.slice(0, MAX_SLOTS) : [])
     .filter((slot) => slot && typeof slot === "object" && !Array.isArray(slot))
     .map((slot) => {
       const start = num(slot.start);
@@ -262,7 +306,10 @@ export function deleteCourse(inputCourses, id) {
 }
 
 export function migrateState(payload) {
-  const source = asObject(payload);
+  const source = asObject(sanitizePlainData(payload));
+  if (Array.isArray(source.courses) && source.courses.length > MAX_IMPORT_COURSES) {
+    throw new Error(`課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
   const courses = Array.isArray(source.courses)
     ? source.courses.map(normalizeCourse)
     : COURSE_CATALOG.map(normalizeCourse);
@@ -891,28 +938,44 @@ export function parseBackupPayload(payload) {
       throw new Error("備份格式錯誤：JSON 無法解析。");
     }
   }
+  const sanitized = sanitizePlainData(parsed);
   if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    !Array.isArray(parsed.courses)
+    !sanitized ||
+    typeof sanitized !== "object" ||
+    Array.isArray(sanitized) ||
+    !Array.isArray(sanitized.courses)
   ) {
     throw new Error("備份格式錯誤：缺少 courses 陣列。");
   }
   const rawVersion =
-    parsed.version == null || parsed.version === "" ? 1 : Number(parsed.version);
+    sanitized.version == null || sanitized.version === "" ? 1 : Number(sanitized.version);
   if (!Number.isInteger(rawVersion) || rawVersion < 1) {
     throw new Error("備份格式錯誤：版本欄位不合法。");
   }
   if (rawVersion > APP_CONFIG.backupVersion) {
     throw new Error(`備份版本 ${rawVersion} 高於目前支援版本 ${APP_CONFIG.backupVersion}。`);
   }
-  return migrateState(parsed);
+  return migrateState(sanitized);
+}
+
+export function importBackupPayload(currentState, payload) {
+  try {
+    return { ok: true, state: parseBackupPayload(payload), error: null };
+  } catch (error) {
+    return { ok: false, state: currentState, error: error.message };
+  }
+}
+
+export function mergeCsvIntoState(currentCourses, text) {
+  return importCoursesFromCsv(text).reduce(
+    (courses, course) => upsertCourse(courses, course),
+    currentCourses,
+  );
 }
 
 const csvSafe = (value) => {
   const text = String(value ?? "");
-  const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  const safe = /^[=+\-@\t\r\n]/.test(text) ? `'${text}` : text;
   return `"${safe.replace(/"/g, '""')}"`;
 };
 
@@ -935,7 +998,7 @@ export function exportCoursesToCsv(inputCourses) {
     "decision",
     "gpaRisk",
   ];
-  return `\uFEFF${[
+  return `${CSV_BOM}${[
     columns.join(","),
     ...inputCourses
       .map(normalizeCourse)
@@ -976,30 +1039,39 @@ export function parseCsv(text) {
 export function importCoursesFromCsv(text) {
   const rows = parseCsv(text);
   if (rows.length < 2) throw new Error("CSV 沒有資料列。");
-  const headers = rows[0].map(clean);
+  const headers = rows[0].map((header) => clean(header));
   if (!headers.includes("courseName")) throw new Error("CSV 必須包含 courseName 欄位。");
-  const courses = rows
+  const dataRows = rows
     .slice(1)
-    .filter((row) => row.some((value) => clean(value)))
-    .map((row, index) => {
-      const raw = {};
-      headers.forEach((header, i) => {
-        if (header && clean(row[i])) raw[header] = row[i];
+    .filter((row) => row.some((value) => clean(value)));
+  if (dataRows.length > MAX_IMPORT_COURSES) {
+    throw new Error(`CSV 課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
+  const courses = dataRows.map((row, index) => {
+    const raw = {};
+    headers.forEach((header, i) => {
+      if (!header || DANGEROUS_KEYS.has(header) || !clean(row[i])) return;
+      Object.defineProperty(raw, header, {
+        value: row[i],
+        enumerable: true,
+        configurable: true,
+        writable: true,
       });
-      raw.id = clean(raw.id) || clean(raw.courseCode) || `import-${index + 1}`;
-      ["credits", "recognizedCredits"].forEach((key) => {
-        if (raw[key] === undefined) return;
-        const value = Number(raw[key]);
-        if (!Number.isFinite(value) || value < 0) {
-          throw new Error(`CSV 第 ${index + 2} 列的 ${key} 必須是非負數字。`);
-        }
-        raw[key] = value;
-      });
-      ["countsTowardGraduation", "departmentElective"].forEach((key) => {
-        if (raw[key] !== undefined) raw[key] = bool(raw[key]);
-      });
-      return normalizeCourse(raw);
     });
+    raw.id = clean(raw.id) || clean(raw.courseCode) || `import-${index + 1}`;
+    ["credits", "recognizedCredits"].forEach((key) => {
+      if (raw[key] === undefined) return;
+      const value = Number(raw[key]);
+      if (!Number.isFinite(value) || value < 0) {
+        throw new Error(`CSV 第 ${index + 2} 列的 ${key} 必須是非負數字。`);
+      }
+      raw[key] = value;
+    });
+    ["countsTowardGraduation", "departmentElective"].forEach((key) => {
+      if (raw[key] !== undefined) raw[key] = bool(raw[key]);
+    });
+    return normalizeCourse(raw);
+  });
   if (!courses.length) throw new Error("CSV 沒有有效資料列。");
   const validation = validateCourseCollection(courses);
   if (!validation.valid) throw new Error(validation.errors.join("；"));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -270,6 +270,28 @@ try {
     return report;
   };
 
+  const keyCodes = {
+    Tab: 9,
+    Enter: 13,
+    Escape: 27,
+  };
+  const pressKey = async (key, { shift = false } = {}) => {
+    const base = {
+      key,
+      code: key,
+      windowsVirtualKeyCode: keyCodes[key],
+      nativeVirtualKeyCode: keyCodes[key],
+      modifiers: shift ? 8 : 0,
+    };
+    const isEnter = key === "Enter";
+    await client.send("Input.dispatchKeyEvent", {
+      type: isEnter ? "keyDown" : "rawKeyDown",
+      ...base,
+      ...(isEnter ? { text: "\r" } : {}),
+    });
+    await client.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+  };
+
   await client.send("Emulation.setDeviceMetricsOverride", {
     width: 1280,
     height: 900,
@@ -287,6 +309,62 @@ try {
     "initial render",
   );
   await assertNoOverflow("desktop 1280px");
+
+  const focusableListExpression = `[...document.querySelectorAll("#courseDialog button:not([disabled]), #courseDialog input:not([disabled]):not([type='hidden']), #courseDialog select:not([disabled]), #courseDialog textarea:not([disabled]), #courseDialog a[href]")].filter((node) => node.getClientRects().length > 0)`;
+  await evaluate(`(() => {
+    const button = document.querySelector("#addCourse");
+    button.focus();
+    return document.activeElement === button;
+  })()`);
+  await pressKey("Enter");
+  await waitFor(
+    async () => await evaluate(`document.querySelector("#courseDialog").open`),
+    "keyboard open course dialog",
+  );
+  const keyboardOpen = await evaluate(`(() => {
+    const dialog = document.querySelector("#courseDialog");
+    const focusables = ${focusableListExpression};
+    return {
+      focusedInside: dialog.contains(document.activeElement),
+      activeName: document.activeElement?.getAttribute("name"),
+      count: focusables.length,
+    };
+  })()`);
+  assert.equal(keyboardOpen.focusedInside, true, "focus should move into course dialog");
+  assert.equal(keyboardOpen.activeName, "courseCode", "first form field should receive focus");
+  assert.ok(keyboardOpen.count > 0, "course dialog should expose focusable controls");
+  await evaluate(`(() => {
+    const focusables = ${focusableListExpression};
+    focusables[focusables.length - 1].focus();
+    return true;
+  })()`);
+  await pressKey("Tab");
+  assert.equal(
+    await evaluate(
+      `document.activeElement === (${focusableListExpression})[0]`,
+    ),
+    true,
+    "Tab from last dialog control should wrap to first",
+  );
+  await pressKey("Tab", { shift: true });
+  assert.equal(
+    await evaluate(`(() => {
+      const focusables = ${focusableListExpression};
+      return document.activeElement === focusables[focusables.length - 1];
+    })()`),
+    true,
+    "Shift+Tab from first dialog control should wrap to last",
+  );
+  await pressKey("Escape");
+  await waitFor(
+    async () => await evaluate(`!document.querySelector("#courseDialog").open`),
+    "Escape closes course dialog",
+  );
+  assert.equal(
+    await evaluate(`document.activeElement === document.querySelector("#addCourse")`),
+    true,
+    "closing course dialog should restore focus to #addCourse",
+  );
 
   const added = await evaluate(`(() => {
     document.querySelector("#addCourse").click();
@@ -319,6 +397,38 @@ try {
     return { id: row.dataset.id, rowCount: document.querySelectorAll("#courseBody tr").length };
   })()`);
   assert.ok(added.id, "new course should have an id");
+
+  const formulaCourse = await evaluate(`(() => {
+    document.querySelector("#addCourse").click();
+    const dialog = document.querySelector("#courseDialog");
+    if (!dialog.open) throw new Error("course dialog did not open for CSV course");
+    const form = document.querySelector("#courseForm");
+    form.elements.courseCode.value = "E2E-CSV";
+    form.elements.officialCourseCode.value = "E2E001";
+    form.elements.courseName.value = "=1+1 危險公式";
+    form.elements.credits.value = "1";
+    form.elements.recognizedCredits.value = "1";
+    form.elements.requirementGroup.value = "elective";
+    form.elements.generalSubarea.value = "";
+    form.elements.status.value = "未修";
+    form.elements.grade.value = "";
+    form.elements.expectedGrade.value = "";
+    form.elements.term.value = "115-1";
+    form.elements.teacher.value = "E2E";
+    form.elements.location.value = "E2E";
+    form.elements.prerequisites.value = "";
+    form.elements.departmentElective.checked = true;
+    form.elements.countsTowardGraduation.checked = true;
+    form.elements.gateProgress.value = "0";
+    form.requestSubmit();
+    if (dialog.open) throw new Error("course dialog stayed open after CSV course submit");
+    const row = [...document.querySelectorAll("#courseBody tr")].find((item) =>
+      item.textContent.includes("=1+1 危險公式"),
+    );
+    if (!row) throw new Error("CSV formula course row missing");
+    return { id: row.dataset.id };
+  })()`);
+  assert.ok(formulaCourse.id, "CSV formula course should have an id");
 
   await evaluate(`(() => {
     const row = document.querySelector('#courseBody tr[data-id="' + ${JSON.stringify(added.id)} + '"]');
@@ -383,6 +493,74 @@ try {
   assert.ok(exportedCourse, "exported JSON should include the added course");
   assert.equal(exportedCourse.status, "已修");
   assert.equal(exportedCourse.recognizedCredits, 2);
+
+  await evaluate(`document.querySelector("#exportCsv").click()`);
+  const csvPath = join(downloadDir, "ncku-credit-map-v2.csv");
+  await waitFor(
+    async () => existsSync(csvPath) && statSync(csvPath).size > 50,
+    "CSV export download",
+  );
+  const csvBytes = readFileSync(csvPath);
+  assert.deepEqual(
+    [...csvBytes.subarray(0, 3)],
+    [0xef, 0xbb, 0xbf],
+    "CSV export must start with UTF-8 BOM",
+  );
+  const csvText = csvBytes.toString("utf8");
+  assert.ok(csvText.startsWith("\uFEFF"), "CSV text should include BOM character");
+  assert.equal(
+    csvText.slice(1).split("\n")[0],
+    "id,courseCode,officialCourseCode,courseName,credits,recognizedCredits,requirementGroup,generalSubarea,status,semester,grade,expectedGrade,countsTowardGraduation,departmentElective,decision,gpaRisk",
+    "CSV header should be stable",
+  );
+  assert.ok(csvText.includes('"E2E-ADD"'), "CSV export should include added course");
+  assert.ok(
+    csvText.includes('"\'=1+1 危險公式"'),
+    "CSV formula injection value should be prefixed with an apostrophe",
+  );
+
+  await evaluate(`document.querySelector("#resetDemo").focus()`);
+  await pressKey("Enter");
+  await waitFor(
+    async () => await evaluate(`document.querySelector("#confirmDialog").open`),
+    "keyboard open confirm dialog",
+  );
+  const confirmKeyboard = await evaluate(`(() => {
+    const dialog = document.querySelector("#confirmDialog");
+    return { focusedInside: dialog.contains(document.activeElement), activeId: document.activeElement.id };
+  })()`);
+  assert.equal(confirmKeyboard.focusedInside, true, "confirm dialog should take focus");
+  assert.equal(confirmKeyboard.activeId, "confirmCancel", "safe cancel action should be focused");
+  await pressKey("Tab", { shift: true });
+  assert.equal(
+    await evaluate(`document.activeElement.id`),
+    "confirmAccept",
+    "Shift+Tab should wrap to confirm accept",
+  );
+  await pressKey("Tab");
+  assert.equal(
+    await evaluate(`document.activeElement.id`),
+    "confirmCancel",
+    "Tab should wrap back to confirm cancel",
+  );
+  await pressKey("Escape");
+  await waitFor(
+    async () => await evaluate(`!document.querySelector("#confirmDialog").open`),
+    "Escape closes confirm dialog",
+  );
+  assert.equal(
+    await evaluate(`document.activeElement === document.querySelector("#resetDemo")`),
+    true,
+    "closing confirm dialog should restore focus to reset trigger",
+  );
+  assert.equal(
+    await evaluate(`(() => {
+      const state = JSON.parse(localStorage.getItem("nckuCreditMapStateV2"));
+      return state.courses.some((course) => course.courseCode === "E2E-ADD");
+    })()`),
+    true,
+    "Escape on confirm dialog must not reset state",
+  );
 
   await evaluate(`document.querySelector("#resetDemo").click()`);
   const dialogInfo = await waitFor(
@@ -471,6 +649,49 @@ try {
     recognizedCredits: 2,
   });
   assert.equal(restored.rowPresent, true);
+
+  const badJsonPath = join(downloadDir, "invalid-import.json");
+  writeFileSync(
+    badJsonPath,
+    '{"version":2,"__proto__":{"polluted":true},"courses":[{"id":"dup","courseCode":"DUP-A","courseName":"甲","credits":1},{"id":"dup","courseCode":"DUP-B","courseName":"乙","credits":1}]}',
+    "utf8",
+  );
+  const beforeBadImport = await evaluate(`(() => ({
+    stateRaw: localStorage.getItem("nckuCreditMapStateV2"),
+    snapshotsRaw: localStorage.getItem("nckuCreditMapSnapshotsV2"),
+    rowCount: document.querySelectorAll("#courseBody tr").length,
+  }))()`);
+  const badFileNode = await client.send("Runtime.evaluate", {
+    expression: `document.querySelector("#importJson")`,
+  });
+  await client.send("DOM.setFileInputFiles", {
+    files: [badJsonPath],
+    objectId: badFileNode.result.objectId,
+  });
+  await waitFor(
+    async () =>
+      await evaluate(`(() => {
+        const status = document.querySelector("#status");
+        return status.classList.contains("error") && status.textContent.includes("重複 id");
+      })()`),
+    "invalid JSON import error",
+  );
+  const afterBadImport = await evaluate(`(() => ({
+    stateRaw: localStorage.getItem("nckuCreditMapStateV2"),
+    snapshotsRaw: localStorage.getItem("nckuCreditMapSnapshotsV2"),
+    rowCount: document.querySelectorAll("#courseBody tr").length,
+    polluted: ({}).polluted,
+    dialogOpen: document.querySelector("#confirmDialog").open || document.querySelector("#courseDialog").open,
+    addedPresent: JSON.parse(localStorage.getItem("nckuCreditMapStateV2")).courses.some((course) => course.courseCode === "E2E-ADD"),
+    formulaPresent: JSON.parse(localStorage.getItem("nckuCreditMapStateV2")).courses.some((course) => course.courseCode === "E2E-CSV"),
+  }))()`);
+  assert.equal(afterBadImport.stateRaw, beforeBadImport.stateRaw, "failed import must not alter stored state");
+  assert.equal(afterBadImport.snapshotsRaw, beforeBadImport.snapshotsRaw, "failed import must not add snapshots");
+  assert.equal(afterBadImport.rowCount, beforeBadImport.rowCount, "failed import must not alter rendered rows");
+  assert.equal(afterBadImport.addedPresent, true);
+  assert.equal(afterBadImport.formulaPresent, true);
+  assert.equal(afterBadImport.polluted, undefined);
+  assert.equal(afterBadImport.dialogOpen, false);
 
   await client.send("Emulation.setDeviceMetricsOverride", {
     width: 390,

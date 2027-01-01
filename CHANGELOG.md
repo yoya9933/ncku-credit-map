@@ -5,6 +5,9 @@
 - Hardened course normalization and backup/CSV import against malformed records, corrupted versions and unsafe spreadsheet formulas.
 - Deduplicated completed courses across core, design and general-education calculations; enforced the two-course design minimum and category credit caps.
 - Added safer snapshot/undo and import rollback behavior, retake-aware prerequisite checks, finite auto-planner option validation, fresh-load planner fallback, centered dialogs, responsive overflow handling and the missing loading spinner.
+- Hardened backup migration with recursive sanitization, size/depth limits, prototype-pollution protection and atomic rollback on failed JSON/CSV imports.
+- Added a UTF-8 BOM and strengthened CSV formula-injection escaping for exports.
+- Added dialog focus trapping/restoration, keyboard-operable confirmations and print pagination polish, with expanded headless Edge end-to-end coverage.
 - Added hardening regression and curriculum data-integrity test suites.
 
 ## 1.2.0 — Official 114 rule hardening
