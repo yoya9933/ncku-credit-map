@@ -37,7 +37,7 @@ export const REQUIREMENTS = Object.freeze({
   major: {
     total: 75,
     core: 71,
-    design: { requiredCredits: 4, maxRecognizedCredits: 4 },
+    design: { requiredCredits: 4, maxRecognizedCredits: 4, minCourses: 2 },
     // Kept here for compatibility with the existing UI. The course is an elective requirement,
     // not part of the department's 75 required professional/design credits.
     requiredElective: 1,

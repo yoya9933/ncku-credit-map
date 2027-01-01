@@ -24,6 +24,13 @@ for (const match of html.matchAll(/<img\b[^>]*>/g)) {
 assert.match(css, /:focus-visible/);
 assert.match(css, /@media print/);
 assert.match(css, /prefers-reduced-motion/);
+assert.match(html, /class="spinner"/);
+assert.doesNotMatch(html, /loading-dot/);
+assert.match(css, /\.spinner\{[^}]*animation:spin/);
+assert.match(css, /@keyframes spin/);
+assert.match(css, /\.course-dialog\{[^}]*margin:auto/);
+assert.match(css, /\.course-dialog\{[^}]*overflow:auto/);
+assert.match(css, /overflow-wrap:anywhere/);
 assert.match(notFound, /404/);
 assert.match(notFound, /回到學分地圖/);
 

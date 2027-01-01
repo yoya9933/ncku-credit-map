@@ -2,6 +2,7 @@ import {
   APP_CONFIG,
   COURSE_STATUSES,
   DECISIONS,
+  MAX_IMPORT_COURSES,
   PLAN_CONFIG,
   REQUIREMENT_GROUPS,
   REQUIREMENTS,
@@ -15,7 +16,8 @@ import {
   decisionLabel,
   deleteCourse,
   exportCoursesToCsv,
-  importCoursesFromCsv,
+  importBackupPayload,
+  mergeCsvIntoState,
   normalizeCourse,
   parseBackupPayload,
   planStats,
@@ -75,9 +77,9 @@ function writeSnapshots(items) {
   }
 }
 
-function snapshot(reason) {
+function snapshot(reason, snapshotState = state) {
   const items = readSnapshots();
-  items.push({ at: new Date().toISOString(), reason, state });
+  items.push({ at: new Date().toISOString(), reason, state: snapshotState });
   writeSnapshots(items);
   renderSnapshotStatus();
 }
@@ -89,34 +91,60 @@ function undo() {
     setStatus("目前沒有可復原的快照。", true);
     return;
   }
-  state = parseBackupPayload(last.state);
-  writeSnapshots(items);
-  save();
-  render();
-  setStatus(`已復原：${last.reason}`);
+  try {
+    const restored = parseBackupPayload(last.state);
+    writeSnapshots(items);
+    state = restored;
+    save();
+    render();
+    setStatus(`已復原：${last.reason}`);
+  } catch (error) {
+    writeSnapshots(items);
+    renderSnapshotStatus();
+    setStatus(`快照已損毀，無法復原：${error.message}`, true);
+  }
+}
+
+function safeStore(key, value) {
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeRead(key) {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
 }
 
 function load() {
   if (!storage) return;
-  const current = storage.getItem(APP_CONFIG.storageKey);
+  const current = safeRead(APP_CONFIG.storageKey);
   if (current) {
     try {
       state = parseBackupPayload(current);
       return;
     } catch {
-      storage.setItem(`${APP_CONFIG.storageKey}-corrupt-${Date.now()}`, current);
+      safeStore(`${APP_CONFIG.storageKey}-corrupt-${Date.now()}`, current);
       setStatus("目前資料格式異常，原始內容已保留為 recovery 備份。", true);
     }
   }
-  const legacy = storage.getItem(APP_CONFIG.legacyStorageKey);
+  const legacy = safeRead(APP_CONFIG.legacyStorageKey);
   if (!legacy) return;
   try {
     state = parseBackupPayload(legacy);
-    storage.setItem(`${APP_CONFIG.legacyStorageKey}-pre-v2-backup`, legacy);
+    safeStore(`${APP_CONFIG.legacyStorageKey}-pre-v2-backup`, legacy);
     save();
     setStatus("已從 V1 遷移到 V2；舊資料已保留備份。");
   } catch {
-    storage.setItem(`${APP_CONFIG.legacyStorageKey}-corrupt-${Date.now()}`, legacy);
+    safeStore(`${APP_CONFIG.legacyStorageKey}-corrupt-${Date.now()}`, legacy);
     setStatus("舊資料格式異常，已保留原始備份。", true);
   }
 }
@@ -272,7 +300,9 @@ function renderCourses() {
     });
     const statusTd = document.createElement("td");
     statusTd.dataset.label = "狀態";
-    statusTd.append(fieldSelect(COURSE_STATUSES, course.status, "status"));
+    const statusSelect = fieldSelect(COURSE_STATUSES, course.status, "status");
+    statusSelect.setAttribute("aria-label", `${course.courseName} 狀態`);
+    statusTd.append(statusSelect);
     tr.append(statusTd);
     const gradeTd = document.createElement("td");
     gradeTd.dataset.label = "成績";
@@ -280,6 +310,7 @@ function renderCourses() {
     grade.value = course.grade;
     grade.placeholder = "實際";
     grade.dataset.field = "grade";
+    grade.setAttribute("aria-label", `${course.courseName} 實際成績`);
     gradeTd.append(grade);
     tr.append(gradeTd);
     const expectedTd = document.createElement("td");
@@ -288,11 +319,14 @@ function renderCourses() {
     expected.value = course.expectedGrade;
     expected.placeholder = "預估";
     expected.dataset.field = "expectedGrade";
+    expected.setAttribute("aria-label", `${course.courseName} 預估成績`);
     expectedTd.append(expected);
     tr.append(expectedTd);
     const decisionTd = document.createElement("td");
     decisionTd.dataset.label = "決策";
-    decisionTd.append(fieldSelect(DECISIONS, course.decision, "decision"));
+    const decisionSelect = fieldSelect(DECISIONS, course.decision, "decision");
+    decisionSelect.setAttribute("aria-label", `${course.courseName} 決策`);
+    decisionTd.append(decisionSelect);
     tr.append(decisionTd);
     ["planA", "planB", "planC"].forEach((field) => {
       const td = document.createElement("td");
@@ -301,6 +335,7 @@ function renderCourses() {
       input.type = "checkbox";
       input.checked = course[field];
       input.dataset.field = field;
+      input.setAttribute("aria-label", `${course.courseName} ${field.toUpperCase()} 方案`);
       td.append(input);
       tr.append(td);
     });
@@ -374,17 +409,153 @@ function render() {
   renderSnapshotStatus();
 }
 
+function cloneState(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+const dialogOpeners = new WeakMap();
+
+function focusableWithin(dialog) {
+  return [...dialog.querySelectorAll(FOCUSABLE_SELECTOR)].filter(
+    (node) => !node.hidden && node.getClientRects().length > 0,
+  );
+}
+
+function restoreDialogFocus(dialog) {
+  const opener = dialogOpeners.get(dialog);
+  dialogOpeners.delete(dialog);
+  if (opener && opener.isConnected && typeof opener.focus === "function") {
+    opener.focus();
+    return;
+  }
+  if (dialog.id === "courseDialog") {
+    const addButton = $("#addCourse");
+    if (addButton) {
+      addButton.focus();
+      return;
+    }
+  }
+  const main = $("#main-content");
+  if (main) main.focus({ preventScroll: true });
+}
+
+function prepareDialog(dialog) {
+  if (!dialog || dialog.dataset.keyboardBound === "true") return;
+  dialog.dataset.keyboardBound = "true";
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (dialog.open) dialog.close("cancel");
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = focusableWithin(dialog);
+    if (!items.length) {
+      event.preventDefault();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !dialog.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  dialog.addEventListener("close", () => restoreDialogFocus(dialog));
+}
+
+function openDialog(dialog) {
+  const opener = document.activeElement;
+  if (opener && opener !== document.body && !dialog.contains(opener)) {
+    dialogOpeners.set(dialog, opener);
+  }
+  prepareDialog(dialog);
+  if (!dialog.open) dialog.showModal();
+}
+
+function askConfirm(message) {
+  const dialog = $("#confirmDialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(message));
+  }
+  const text = $("#confirmMessage");
+  if (text) text.textContent = message;
+  dialog.returnValue = "";
+  openDialog(dialog);
+  const cancel = $("#confirmCancel");
+  if (cancel) cancel.focus();
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dialog.removeEventListener("close", onClose);
+      resolve(dialog.returnValue === "confirm");
+    };
+    dialog.addEventListener("close", onClose);
+  });
+}
+
+function persistState() {
+  if (!storage) return;
+  storage.setItem(APP_CONFIG.storageKey, JSON.stringify(state));
+}
+
+function commitState(nextState, { snapshotReason, successMessage } = {}) {
+  const previous = cloneState(state);
+  const previousStored = safeRead(APP_CONFIG.storageKey);
+  try {
+    state = nextState;
+    persistState();
+    render();
+  } catch (error) {
+    state = previous;
+    if (storage) {
+      try {
+        if (previousStored == null) storage.removeItem(APP_CONFIG.storageKey);
+        else safeStore(APP_CONFIG.storageKey, previousStored);
+      } catch {
+        // ignore storage restore errors
+      }
+    }
+    render();
+    setStatus(`匯入失敗，已還原原課表：${error.message}`, true);
+    return false;
+  }
+  if (snapshotReason) snapshot(snapshotReason, previous);
+  if (successMessage) setStatus(successMessage);
+  return true;
+}
+
 function mutate(reason, operation) {
-  snapshot(reason);
-  operation();
+  const previous = cloneState(state);
+  try {
+    operation();
+  } catch (error) {
+    state = previous;
+    setStatus(error.message, true);
+    return false;
+  }
+  snapshot(reason, previous);
   save();
   render();
+  return true;
 }
 
 function updateCourse(id, field, target) {
   const value = target.type === "checkbox" ? target.checked : target.value;
   mutate(`修改課程 ${id}`, () => {
     const course = state.courses.map(normalizeCourse).find((item) => item.id === id);
+    if (!course) throw new Error("找不到要修改的課程。");
     state.courses = upsertCourse(state.courses, { ...course, [field]: value });
   });
 }
@@ -443,7 +614,10 @@ function openEditor(course = null) {
   form.elements.countsTowardGraduation.checked = c ? c.countsTowardGraduation : true;
   form.elements.gateProgress.value = c?.gateProgress || 0;
   $("#courseDialogTitle").textContent = c ? "編輯課程" : "新增課程";
-  $("#courseDialog").showModal();
+  const dialog = $("#courseDialog");
+  openDialog(dialog);
+  const firstField = form.elements.courseCode;
+  if (firstField) firstField.focus();
 }
 
 function submitEditor(event) {
@@ -473,15 +647,19 @@ function submitEditor(event) {
     source: existing?.source || "user",
     verifiedAt: existing?.verifiedAt || "",
   };
-  try {
-    mutate(`${existing ? "編輯" : "新增"} ${draft.courseName}`, () => {
-      state.courses = upsertCourse(state.courses, draft);
-    });
-    $("#courseDialog").close();
-    setStatus(`已${existing ? "更新" : "新增"} ${draft.courseName}。`);
-  } catch (error) {
-    setStatus(error.message, true);
+  if (!existing && state.courses.length >= MAX_IMPORT_COURSES) {
+    setStatus(
+      `課程數量已達上限 ${MAX_IMPORT_COURSES} 門，請先刪除部分課程後再新增。`,
+      true,
+    );
+    return;
   }
+  const saved = mutate(`${existing ? "編輯" : "新增"} ${draft.courseName}`, () => {
+    state.courses = upsertCourse(state.courses, draft);
+  });
+  if (!saved) return;
+  $("#courseDialog").close("confirm");
+  setStatus(`已${existing ? "更新" : "新增"} ${draft.courseName}。`);
 }
 
 function download(filename, content, type) {
@@ -491,12 +669,13 @@ function download(filename, content, type) {
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 function readFile(file, onLoad) {
   const reader = new FileReader();
   reader.onload = () => onLoad(reader.result);
+  reader.onerror = () => setStatus("讀取檔案失敗，請確認檔案可存取。", true);
   reader.readAsText(file, "utf-8");
 }
 
@@ -506,14 +685,14 @@ function bind() {
     const row = event.target.closest("tr");
     if (field && row) updateCourse(row.dataset.id, field, event.target);
   });
-  $("#courseBody").addEventListener("click", (event) => {
+  $("#courseBody").addEventListener("click", async (event) => {
     const action = event.target.dataset.action;
     const row = event.target.closest("tr");
     if (!action || !row) return;
     const course = state.courses.map(normalizeCourse).find((item) => item.id === row.dataset.id);
     if (!course) return;
     if (action === "edit") openEditor(course);
-    if (action === "delete" && confirm(`刪除「${course.courseName}」？可用復原按鈕救回。`)) {
+    if (action === "delete" && (await askConfirm(`刪除「${course.courseName}」？可用復原按鈕救回。`))) {
       mutate(`刪除 ${course.courseName}`, () => {
         state.courses = deleteCourse(state.courses, course.id);
       });
@@ -521,7 +700,9 @@ function bind() {
   });
   $("#addCourse").addEventListener("click", () => openEditor());
   $("#courseForm").addEventListener("submit", submitEditor);
-  $("#cancelCourseEdit").addEventListener("click", () => $("#courseDialog").close());
+  $("#cancelCourseEdit").addEventListener("click", () =>
+    $("#courseDialog").close("cancel"),
+  );
   $("#courseSearch").addEventListener("input", (event) => {
     searchText = event.target.value.trim().toLowerCase();
     renderCourses();
@@ -540,14 +721,14 @@ function bind() {
     const file = event.target.files?.[0];
     if (!file) return;
     readFile(file, (text) => {
-      try {
-        snapshot("匯入 JSON 前");
-        state = parseBackupPayload(text);
-        save();
-        render();
-        setStatus(`已匯入 ${state.courses.length} 門課。`);
-      } catch (error) {
-        setStatus(error.message, true);
+      const result = importBackupPayload(state, text);
+      if (result.ok) {
+        commitState(result.state, {
+          snapshotReason: "匯入 JSON 前",
+          successMessage: `已匯入 ${result.state.courses.length} 門課。`,
+        });
+      } else {
+        setStatus(result.error, true);
       }
       event.target.value = "";
     });
@@ -557,24 +738,22 @@ function bind() {
     if (!file) return;
     readFile(file, (text) => {
       try {
-        const imported = importCoursesFromCsv(text);
-        snapshot("匯入 CSV 前");
-        let courses = state.courses;
-        imported.forEach((course) => {
-          courses = upsertCourse(courses, course);
-        });
-        state.courses = courses;
-        save();
-        render();
-        setStatus(`CSV 已合併 ${imported.length} 門課。`);
+        const merged = mergeCsvIntoState(state.courses, text);
+        commitState(
+          { ...state, courses: merged },
+          {
+            snapshotReason: "匯入 CSV 前",
+            successMessage: `CSV 已合併，目前共 ${merged.length} 門課。`,
+          },
+        );
       } catch (error) {
         setStatus(error.message, true);
       }
       event.target.value = "";
     });
   });
-  $("#resetDemo").addEventListener("click", () => {
-    if (!confirm("重置為公開課程資料？可用復原按鈕救回目前狀態。")) return;
+  $("#resetDemo").addEventListener("click", async () => {
+    if (!(await askConfirm("重置為公開課程資料？可用復原按鈕救回目前狀態。"))) return;
     mutate("重置前", () => {
       state = createCleanDefaultState();
     });

@@ -31,14 +31,16 @@ window.addEventListener("unhandledrejection", (event) => {
   showFatalError(reason?.message || String(reason || "未知錯誤"));
 });
 
-window.addEventListener(
-  "load",
-  () => {
-    finishLoading();
-    enhanceEmptyStates();
-  },
-  { once: true },
-);
+function onLoaded() {
+  finishLoading();
+  enhanceEmptyStates();
+}
+
+if (document.readyState === "complete") {
+  onLoaded();
+} else {
+  window.addEventListener("load", onLoaded, { once: true });
+}
 
 if (main) {
   const observer = new MutationObserver(enhanceEmptyStates);

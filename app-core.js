@@ -21,6 +21,14 @@ export const REQUIREMENT_GROUPS = [
   "gate",
   "other",
 ];
+export const MAX_TEXT_LENGTH = 240;
+export const MAX_IMPORT_COURSES = 2000;
+export const CSV_BOM = "\uFEFF";
+const MAX_SANITIZE_DEPTH = 24;
+const MAX_ARRAY_ITEMS = 5000;
+const MAX_SLOTS = 100;
+const MAX_PREREQUISITES = 100;
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const byCode = new Map(COURSE_CATALOG.map((course) => [course.courseCode, course]));
 const byName = new Map(COURSE_CATALOG.map((course) => [course.courseName, course]));
@@ -29,13 +37,106 @@ const officialDesign = new Set(OFFICIAL_REQUIREMENT_IDS.design);
 const num = (value, fallback = 0) =>
   Number.isFinite(Number(value)) ? Number(value) : fallback;
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
-const bool = (value, fallback = false) =>
-  value == null || value === ""
-    ? fallback
-    : [true, "true", "on", 1, "1", "yes", "是"].includes(value);
-const clean = (value) => String(value ?? "").trim();
+const bool = (value, fallback = false) => {
+  if (value == null) return fallback;
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : value;
+  if (normalized === "") return fallback;
+  return [true, "true", "on", 1, "1", "yes", "是"].includes(normalized);
+};
+const clean = (value, maxLength = MAX_TEXT_LENGTH) => {
+  const text = String(value ?? "").trim();
+  return text.length > maxLength ? text.slice(0, maxLength) : text;
+};
+const asObject = (value) =>
+  value && typeof value === "object" && !Array.isArray(value) ? value : {};
+
+export function sanitizePlainData(value, depth = 0) {
+  if (depth > MAX_SANITIZE_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => sanitizePlainData(item, depth + 1))
+      .filter((item) => item !== undefined);
+  }
+  if (value == null || typeof value !== "object") return value;
+  const output = {};
+  for (const key of Object.keys(value)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    const next = sanitizePlainData(value[key], depth + 1);
+    if (next === undefined) continue;
+    Object.defineProperty(output, key, {
+      value: next,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return output;
+}
+
+function normalizePrerequisite(requirement, depth = 0) {
+  if (depth > MAX_SANITIZE_DEPTH) return null;
+  if (!requirement || typeof requirement !== "object" || Array.isArray(requirement)) return null;
+  if (Array.isArray(requirement.anyOf)) {
+    const alternatives = requirement.anyOf
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => normalizePrerequisite(item, depth + 1))
+      .filter(Boolean);
+    return alternatives.length ? { anyOf: alternatives } : null;
+  }
+  if (Array.isArray(requirement.allOf)) {
+    const items = requirement.allOf
+      .slice(0, MAX_ARRAY_ITEMS)
+      .map((item) => normalizePrerequisite(item, depth + 1))
+      .filter(Boolean);
+    return items.length ? { allOf: items } : null;
+  }
+  const courseCode = clean(requirement.courseCode);
+  const courseName = clean(requirement.courseName);
+  if (!courseCode && !courseName) return null;
+  const rawMinimum =
+    requirement.minimumGrade == null || requirement.minimumGrade === ""
+      ? null
+      : Number(requirement.minimumGrade);
+  const minimumGrade = rawMinimum != null && Number.isFinite(rawMinimum) ? rawMinimum : undefined;
+  return {
+    ...(courseCode ? { courseCode } : {}),
+    ...(courseName ? { courseName } : {}),
+    ...(minimumGrade !== undefined ? { minimumGrade } : {}),
+  };
+}
+
+const normalizePrerequisites = (value) =>
+  (Array.isArray(value) ? value.slice(0, MAX_PREREQUISITES) : [])
+    .map((item) => normalizePrerequisite(item))
+    .filter(Boolean);
+
+const normalizeSlots = (value) =>
+  (Array.isArray(value) ? value.slice(0, MAX_SLOTS) : [])
+    .filter((slot) => slot && typeof slot === "object" && !Array.isArray(slot))
+    .map((slot) => {
+      const start = num(slot.start);
+      const end = Math.max(start, num(slot.end, start));
+      return { day: num(slot.day), start, end };
+    })
+    .filter((slot) => slot.day >= 1 && slot.day <= 7 && slot.start >= 1);
 
 export const isCompleted = (course) => COMPLETED_STATUSES.has(course.status);
+
+const courseKey = (course) => course.courseCode || course.id || course.courseName;
+
+function dedupeCompleted(courses) {
+  const unique = new Map();
+  for (const course of courses) {
+    if (!isCompleted(course) || !course.countsTowardGraduation) continue;
+    const key = courseKey(course);
+    const existing = unique.get(key);
+    if (!existing || course.recognizedCredits > existing.recognizedCredits) {
+      unique.set(key, course);
+    }
+  }
+  return [...unique.values()];
+}
 
 export function decisionLabel(decision, config = APP_CONFIG) {
   return (
@@ -88,16 +189,20 @@ export function parseLegacySlots(schedule) {
   return slots;
 }
 
-export function normalizeCourse(source = {}) {
-  const catalog = byCode.get(source.courseCode) || byName.get(source.courseName) || null;
+export function normalizeCourse(input) {
+  const source = asObject(input);
+  const catalog =
+    byCode.get(clean(source.courseCode)) || byName.get(clean(source.courseName)) || null;
   const base = { ...(catalog || {}), ...source };
   const requirementGroup = inferRequirementGroup(source, catalog);
   const offering = getDefaultOffering(
-    base.courseCode || catalog?.courseCode,
+    clean(base.courseCode || catalog?.courseCode),
     APP_CONFIG.currentTerm,
     APP_CONFIG.nextTerm,
   );
-  const credits = Math.max(0, num(base.credits));
+  const rawCredits =
+    base.credits == null || base.credits === "" ? catalog?.credits : base.credits;
+  const credits = Math.max(0, num(rawCredits));
   const defaultCounts = credits > 0 && !["gate", "other"].includes(requirementGroup);
   const recognizedCredits =
     base.recognizedCredits == null || base.recognizedCredits === ""
@@ -112,10 +217,13 @@ export function normalizeCourse(source = {}) {
         ? catalog.decision
         : "none");
   const term = clean(source.term || offering?.term || "");
-  const slots =
-    Array.isArray(source.slots) && source.slots.length
-      ? source.slots
-      : offering?.slots || parseLegacySlots(source.schedule);
+  const rawSlots = Array.isArray(source.slots) && source.slots.length
+    ? source.slots
+    : offering?.slots || parseLegacySlots(source.schedule);
+  const rawPrerequisites = Array.isArray(source.prerequisites)
+    ? source.prerequisites
+    : catalog?.prerequisites || [];
+  const slots = normalizeSlots(rawSlots);
 
   return {
     id: clean(base.id || base.courseCode),
@@ -143,14 +251,8 @@ export function normalizeCourse(source = {}) {
     teacher: clean(source.teacher || offering?.teacher),
     location: clean(source.location || offering?.location),
     offeringCertainty: clean(source.offeringCertainty || offering?.certainty),
-    slots: (slots || []).map((slot) => ({
-      day: num(slot.day),
-      start: num(slot.start),
-      end: num(slot.end, num(slot.start)),
-    })),
-    prerequisites: Array.isArray(source.prerequisites)
-      ? source.prerequisites
-      : catalog?.prerequisites || [],
+    slots,
+    prerequisites: normalizePrerequisites(rawPrerequisites),
     departmentElective: bool(base.departmentElective),
     generalSubarea: clean(base.generalSubarea || catalog?.generalSubarea),
     gateType: clean(base.gateType || catalog?.gateType),
@@ -161,6 +263,13 @@ export function normalizeCourse(source = {}) {
 }
 
 export function validateCourseCollection(inputCourses) {
+  if (!Array.isArray(inputCourses)) {
+    return {
+      valid: false,
+      errors: ["課程資料必須是陣列。"],
+      courses: [],
+    };
+  }
   const courses = inputCourses.map(normalizeCourse);
   const errors = [];
   const ids = new Set();
@@ -178,18 +287,24 @@ export function validateCourseCollection(inputCourses) {
   return { valid: errors.length === 0, errors, courses };
 }
 
-export function upsertCourse(inputCourses, inputCourse) {
+function applyUpsertCourse(inputCourses, inputCourse, enforceLimit) {
   const course = normalizeCourse(inputCourse);
   if (!course.id || !course.courseName) throw new Error("課程需要 id 與課程名稱。");
-  const exists = inputCourses.some((item) => normalizeCourse(item).id === course.id);
+  const normalizedInput = inputCourses.map(normalizeCourse);
+  const exists = normalizedInput.some((item) => item.id === course.id);
+  if (!exists && enforceLimit && normalizedInput.length >= MAX_IMPORT_COURSES) {
+    throw new Error(`課程數量已達上限 ${MAX_IMPORT_COURSES} 門，無法新增。`);
+  }
   const next = exists
-    ? inputCourses.map((item) =>
-        normalizeCourse(item).id === course.id ? course : normalizeCourse(item),
-      )
-    : [...inputCourses.map(normalizeCourse), course];
+    ? normalizedInput.map((item) => (item.id === course.id ? course : item))
+    : [...normalizedInput, course];
   const check = validateCourseCollection(next);
   if (!check.valid) throw new Error(check.errors.join("；"));
   return check.courses;
+}
+
+export function upsertCourse(inputCourses, inputCourse) {
+  return applyUpsertCourse(inputCourses, inputCourse, true);
 }
 
 export function deleteCourse(inputCourses, id) {
@@ -197,7 +312,10 @@ export function deleteCourse(inputCourses, id) {
 }
 
 export function migrateState(payload) {
-  const source = payload && typeof payload === "object" ? payload : {};
+  const source = asObject(sanitizePlainData(payload));
+  if (Array.isArray(source.courses) && source.courses.length > MAX_IMPORT_COURSES) {
+    throw new Error(`課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
   const courses = Array.isArray(source.courses)
     ? source.courses.map(normalizeCourse)
     : COURSE_CATALOG.map(normalizeCourse);
@@ -205,11 +323,16 @@ export function migrateState(payload) {
   if (!validation.valid) {
     throw new Error(`課程資料完整性錯誤：${validation.errors.join("；")}`);
   }
+  const config = asObject(source.config);
+  const term = (value, fallback) => {
+    const text = clean(value);
+    return /^\d{3}-\d$/.test(text) ? text : fallback;
+  };
   return {
     version: APP_CONFIG.backupVersion,
     config: {
-      currentTerm: source.config?.currentTerm || APP_CONFIG.currentTerm,
-      nextTerm: source.config?.nextTerm || APP_CONFIG.nextTerm,
+      currentTerm: term(config.currentTerm, APP_CONFIG.currentTerm),
+      nextTerm: term(config.nextTerm, APP_CONFIG.nextTerm),
     },
     courses: validation.courses,
   };
@@ -226,13 +349,10 @@ function officialCourses(courses, allowedCodes) {
   return courses.filter((course) => allowedCodes.has(course.courseCode));
 }
 
-function completedGeneral(courses, subarea) {
-  return courses.filter(
+function completedGeneral(completedCourses, subarea) {
+  return completedCourses.filter(
     (course) =>
-      course.requirementGroup === "general" &&
-      course.generalSubarea === subarea &&
-      isCompleted(course) &&
-      course.countsTowardGraduation,
+      course.requirementGroup === "general" && course.generalSubarea === subarea,
   );
 }
 
@@ -247,16 +367,27 @@ function hasCourseRecord(course) {
 }
 
 export function calculateGeneralEducation(inputCourses, requirements = REQUIREMENTS.general) {
-  const courses = inputCourses.map(normalizeCourse);
-  const languageChinese = sumRecognized(completedGeneral(courses, "languageChinese"));
-  const languageForeign = sumRecognized(completedGeneral(courses, "languageForeign"));
+  const courses = Array.isArray(inputCourses) ? inputCourses.map(normalizeCourse) : [];
+  const completedGeneralCourses = dedupeCompleted(courses);
+  const languageChinese = sumRecognized(
+    completedGeneral(completedGeneralCourses, "languageChinese"),
+  );
+  const languageForeign = sumRecognized(
+    completedGeneral(completedGeneralCourses, "languageForeign"),
+  );
   const language = Math.min(languageChinese + languageForeign, requirements.language.total);
-  const tainan = Math.min(sumRecognized(completedGeneral(courses, "tainan")), requirements.tainan);
+  const tainan = Math.min(
+    sumRecognized(completedGeneral(completedGeneralCourses, "tainan")),
+    requirements.tainan,
+  );
 
   const domainAreaCredits = Object.fromEntries(
-    requirements.domain.areas.map((area) => [area, sumRecognized(completedGeneral(courses, area))]),
+    requirements.domain.areas.map((area) => [
+      area,
+      sumRecognized(completedGeneral(completedGeneralCourses, area)),
+    ]),
   );
-  const naturalCourses = completedGeneral(courses, "naturalEngineering").sort(
+  const naturalCourses = completedGeneral(completedGeneralCourses, "naturalEngineering").sort(
     (a, b) => b.recognizedCredits - a.recognizedCredits,
   );
   const naturalRecognized = naturalCourses
@@ -267,8 +398,10 @@ export function calculateGeneralEducation(inputCourses, requirements = REQUIREME
   const domain = Math.min(domainRaw, requirements.domain.maxRecognizedCredits);
   const domainDistinctAreas = Object.values(domainAreaCredits).filter((credits) => credits > 0).length;
 
-  const fusionRegular = sumRecognized(completedGeneral(courses, "fusion"));
-  const fusionLifePracticeRaw = sumRecognized(completedGeneral(courses, "fusionLifePractice"));
+  const fusionRegular = sumRecognized(completedGeneral(completedGeneralCourses, "fusion"));
+  const fusionLifePracticeRaw = sumRecognized(
+    completedGeneral(completedGeneralCourses, "fusionLifePractice"),
+  );
   const fusionLifePractice = Math.min(
     fusionLifePracticeRaw,
     requirements.fusion.lifePracticeMaxCredits,
@@ -336,18 +469,31 @@ export function calculateGeneralEducation(inputCourses, requirements = REQUIREME
 }
 
 export function calculateGraduation(inputCourses, requirements = REQUIREMENTS) {
-  const courses = inputCourses.map(normalizeCourse);
+  const courses = Array.isArray(inputCourses) ? inputCourses.map(normalizeCourse) : [];
+  const completed = dedupeCompleted(courses);
 
   const coreCourses = officialCourses(courses, officialMajorCore);
-  const core = Math.min(sumRecognized(coreCourses), requirements.major.core);
-  const coreCompletedCount = coreCourses.filter(isCompleted).length;
-  const coreAllSatisfied = coreCompletedCount === OFFICIAL_REQUIREMENT_IDS.majorCore.length;
+  const coreCompleted = dedupeCompleted(coreCourses).filter(
+    (course) => course.recognizedCredits > 0,
+  );
+  const core = Math.min(sumRecognized(coreCompleted), requirements.major.core);
+  const coreCompletedCodes = new Set(coreCompleted.map((course) => course.courseCode));
+  const coreCompletedCount = coreCompletedCodes.size;
+  const coreAllSatisfied = OFFICIAL_REQUIREMENT_IDS.majorCore.every((code) =>
+    coreCompletedCodes.has(code),
+  );
 
   const designCourses = officialCourses(courses, officialDesign);
-  const designRaw = sumRecognized(designCourses);
+  const designCompleted = dedupeCompleted(designCourses).filter(
+    (course) => course.recognizedCredits > 0,
+  );
+  const designRaw = sumRecognized(designCompleted);
   const design = Math.min(designRaw, requirements.major.design.maxRecognizedCredits);
   const designOverflow = Math.max(designRaw - design, 0);
-  const designSatisfied = design >= requirements.major.design.requiredCredits;
+  const designMinCourses = requirements.major.design.minCourses ?? 2;
+  const designSatisfied =
+    design >= requirements.major.design.requiredCredits &&
+    designCompleted.length >= designMinCourses;
   const major = Math.min(core + design, requirements.major.total);
   const majorSatisfied =
     coreAllSatisfied &&
@@ -355,21 +501,27 @@ export function calculateGraduation(inputCourses, requirements = REQUIREMENTS) {
     designSatisfied &&
     major >= requirements.major.total;
 
-  const requiredElectiveCourse = courses.find(
-    (course) => course.courseCode === OFFICIAL_REQUIREMENT_IDS.requiredElective,
-  );
+  const requiredElectiveCode =
+    requirements.requiredElective?.courseCode || OFFICIAL_REQUIREMENT_IDS.requiredElective;
+  const requiredCandidates = courses.filter((course) => course.courseCode === requiredElectiveCode);
+  const requiredElectiveCourse =
+    requiredCandidates.find(
+      (course) => isCompleted(course) && course.countsTowardGraduation,
+    ) ||
+    requiredCandidates.find(isCompleted) ||
+    requiredCandidates.find(hasCourseRecord) ||
+    requiredCandidates[0];
   const requiredElectiveEarned = requiredElectiveCourse ? recognized(requiredElectiveCourse) : 0;
   const requiredElectiveRecordSatisfied = hasCourseRecord(requiredElectiveCourse);
 
   const general = calculateGeneralEducation(courses, requirements.general);
 
-  const electiveCompleted = courses.filter(
-    (course) =>
-      course.requirementGroup === "elective" &&
-      isCompleted(course) &&
-      course.countsTowardGraduation,
+  const electiveCompleted = completed.filter((course) => course.requirementGroup === "elective");
+  const crossDomainCompleted = completed.filter(
+    (course) => course.requirementGroup === "cross-domain" || course.requirementGroup === "other",
   );
-  const electiveRaw = sumRecognized(electiveCompleted) + designOverflow;
+  const crossDomainEarned = sumRecognized(crossDomainCompleted);
+  const electiveRaw = sumRecognized(electiveCompleted) + crossDomainEarned + designOverflow;
   const elective = Math.min(electiveRaw, requirements.elective.total);
   const departmentRaw =
     sumRecognized(electiveCompleted.filter((course) => course.departmentElective)) + designOverflow;
@@ -377,35 +529,36 @@ export function calculateGraduation(inputCourses, requirements = REQUIREMENTS) {
   const electiveSatisfied =
     elective >= requirements.elective.total && department >= requirements.elective.departmentMinimum;
 
-  const cross =
-    requirements.crossDomain > 0
-      ? Math.min(
-          sumRecognized(courses.filter((course) => course.requirementGroup === "cross-domain")),
-          requirements.crossDomain,
-        )
-      : 0;
-
+  const introContribution = Math.min(
+    requiredElectiveEarned,
+    requirements.requiredElective?.credits ?? 0,
+  );
   const totalRecognized = Math.min(
-    major + general.recognized + electiveRaw + requiredElectiveEarned + cross,
+    major + general.recognized + elective + Math.max(0, introContribution),
     requirements.totalCredits,
   );
-  const pe = courses.find((course) => course.gateType === "pe");
-  const english = courses.find((course) => course.gateType === "english");
+  const peCourses = courses.filter((course) => course.gateType === "pe");
+  const peProgress = peCourses.reduce(
+    (max, course) => Math.max(max, course.gateProgress),
+    0,
+  );
+  const englishCourses = courses.filter((course) => course.gateType === "english");
   const gates = {
     pe: {
       required: requirements.gates.peTerms,
-      completed: pe?.gateProgress || 0,
-      satisfied: (pe?.gateProgress || 0) >= requirements.gates.peTerms,
+      completed: peProgress,
+      satisfied: peProgress >= requirements.gates.peTerms,
     },
     english: {
       required: requirements.gates.englishThreshold,
-      satisfied: Boolean(english && isCompleted(english)),
+      satisfied: englishCourses.some(isCompleted),
     },
   };
 
   return {
     total: {
       recognized: totalRecognized,
+      crossDomainRecognized: crossDomainEarned,
       required: requirements.totalCredits,
       remaining: Math.max(requirements.totalCredits - totalRecognized, 0),
     },
@@ -473,8 +626,23 @@ function requirementSatisfied(requirement, lookup) {
   if (Array.isArray(requirement?.allOf)) {
     return requirement.allOf.every((item) => requirementSatisfied(item, lookup));
   }
-  const prerequisite = lookup.get(requirement?.courseCode) || lookup.get(requirement?.courseName);
-  return Boolean(prerequisite && gradeMeets(prerequisite, requirement?.minimumGrade));
+  const courseCode = requirement?.courseCode;
+  const courseName = requirement?.courseName;
+  if (courseCode) {
+    return (lookup.get(courseCode) || []).some(
+      (prerequisite) =>
+        prerequisite.courseCode === courseCode &&
+        gradeMeets(prerequisite, requirement?.minimumGrade),
+    );
+  }
+  if (courseName) {
+    return (lookup.get(courseName) || []).some(
+      (prerequisite) =>
+        prerequisite.courseName === courseName &&
+        gradeMeets(prerequisite, requirement?.minimumGrade),
+    );
+  }
+  return false;
 }
 
 function requirementLabel(requirement) {
@@ -488,19 +656,44 @@ function requirementLabel(requirement) {
   return `${name}${requirement?.minimumGrade ? `:${requirement.minimumGrade}` : ""}`;
 }
 
-export function getEligibility(inputCourse, inputCourses) {
-  const course = normalizeCourse(inputCourse);
-  const courses = inputCourses.map(normalizeCourse);
+export function createPrerequisiteLookup(inputCourses) {
+  const courses = Array.isArray(inputCourses) ? inputCourses.map(normalizeCourse) : [];
   const lookup = new Map();
+  const remember = (key, item) => {
+    if (!key) return;
+    const records = lookup.get(key);
+    if (records) records.push(item);
+    else lookup.set(key, [item]);
+  };
   courses.forEach((item) => {
-    if (item.courseCode) lookup.set(item.courseCode, item);
-    lookup.set(item.courseName, item);
+    remember(item.courseCode, item);
+    remember(item.courseName, item);
   });
+  return lookup;
+}
+
+export function checkEligibility(course, lookup) {
   const missing = course.prerequisites
     .filter((requirement) => !requirementSatisfied(requirement, lookup))
     .map((requirement) => ({ ...requirement, label: requirementLabel(requirement) }));
   return { eligible: missing.length === 0, missing };
 }
+
+export function getEligibility(inputCourse, inputCourses) {
+  const course = normalizeCourse(inputCourse);
+  const lookup = createPrerequisiteLookup(inputCourses);
+  return checkEligibility(course, lookup);
+}
+
+const failedAttempt = (course) => {
+  if (!isCompleted(course) || course.grade === "") return false;
+  if (["已抵免", "已認列"].includes(course.status)) return false;
+  const grade = Number(course.grade);
+  return Number.isFinite(grade) && grade < 60;
+};
+
+export const isRetakeCandidate = (course) =>
+  course?.status === "重修" || failedAttempt(course);
 
 export const slotsConflict = (a, b) =>
   a.day === b.day && Math.max(a.start, b.start) <= Math.min(a.end, b.end);
@@ -529,17 +722,21 @@ export function calculateConflicts(inputCourses, currentTerm = APP_CONFIG.curren
 function flattenPrerequisiteLeaves(requirement) {
   if (Array.isArray(requirement?.anyOf)) return requirement.anyOf.flatMap(flattenPrerequisiteLeaves);
   if (Array.isArray(requirement?.allOf)) return requirement.allOf.flatMap(flattenPrerequisiteLeaves);
-  return requirement?.courseCode ? [requirement] : [];
+  return requirement?.courseCode || requirement?.courseName ? [requirement] : [];
 }
 
 export function buildDependencyGraph(inputCourses) {
-  const courses = inputCourses.map(normalizeCourse);
-  const lookup = new Map(courses.map((course) => [course.courseCode, course]));
+  const courses = Array.isArray(inputCourses) ? inputCourses.map(normalizeCourse) : [];
+  const lookup = new Map();
+  courses.forEach((course) => {
+    if (course.courseCode) lookup.set(course.courseCode, course);
+    if (course.courseName) lookup.set(course.courseName, course);
+  });
   const edges = [];
   courses.forEach((course) =>
     course.prerequisites.forEach((requirement) =>
       flattenPrerequisiteLeaves(requirement).forEach((prerequisite) => {
-        const from = lookup.get(prerequisite.courseCode);
+        const from = lookup.get(prerequisite.courseCode || prerequisite.courseName);
         if (from) {
           edges.push({
             from: from.courseCode,
@@ -554,14 +751,62 @@ export function buildDependencyGraph(inputCourses) {
   );
   const downstream = new Map(courses.map((course) => [course.courseCode, []]));
   edges.forEach((edge) => downstream.get(edge.from)?.push(edge));
+
+  const adjacency = new Map(courses.map((course) => [course.courseCode, new Set()]));
+  edges.forEach((edge) => {
+    if (adjacency.has(edge.from) && adjacency.has(edge.to)) adjacency.get(edge.from).add(edge.to);
+  });
+  const colors = new Map();
+  const stack = [];
+  const cycles = [];
+  const cycleKeys = new Set();
+  const canonicalCycleKey = (cycle) => {
+    const body = cycle.slice(0, -1);
+    if (!body.length) return "";
+    let best = null;
+    for (let offset = 0; offset < body.length; offset += 1) {
+      const rotated = [...body.slice(offset), ...body.slice(0, offset)].join(">");
+      if (best === null || rotated < best) best = rotated;
+    }
+    return best;
+  };
+  const visit = (code) => {
+    colors.set(code, 1);
+    stack.push(code);
+    for (const next of adjacency.get(code) || []) {
+      const color = colors.get(next);
+      if (!color) visit(next);
+      else if (color === 1) {
+        const start = stack.indexOf(next);
+        if (start >= 0) {
+          const cycle = [...stack.slice(start), next];
+          const key = canonicalCycleKey(cycle);
+          if (key && !cycleKeys.has(key)) {
+            cycleKeys.add(key);
+            cycles.push(cycle);
+          }
+        }
+      }
+    }
+    stack.pop();
+    colors.set(code, 2);
+  };
+  courses.forEach((course) => {
+    if (course.courseCode && !colors.has(course.courseCode)) visit(course.courseCode);
+  });
+  cycles.sort((a, b) => canonicalCycleKey(a).localeCompare(canonicalCycleKey(b)));
+  const cycleNodes = new Set(cycles.flatMap((cycle) => cycle.slice(0, -1)));
+
   return {
     nodes: courses.map((course) => ({
       courseCode: course.courseCode,
       courseName: course.courseName,
       completed: isCompleted(course),
       downstreamCount: downstream.get(course.courseCode)?.length || 0,
+      inCycle: cycleNodes.has(course.courseCode),
     })),
     edges,
+    cycles,
   };
 }
 
@@ -586,7 +831,11 @@ export function planStats(inputCourses, plan) {
   const prerequisiteMissing = selected.filter(
     (course) => !getEligibility(course, courses).eligible,
   ).length;
-  const conflicts = calculateConflicts(selected).length;
+  const terms = new Set(selected.map((course) => course.term));
+  let conflicts = 0;
+  terms.forEach((term) => {
+    conflicts += calculateConflicts(selected, term).length;
+  });
   const creditValid = totalCredits >= plan.minCredits && totalCredits <= plan.maxCredits;
   return {
     totalCredits,
@@ -697,20 +946,56 @@ export function serializeBackup(courses, config = APP_CONFIG) {
 }
 
 export function parseBackupPayload(payload) {
-  const parsed = typeof payload === "string" ? JSON.parse(payload) : payload;
-  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.courses)) {
+  let parsed = payload;
+  if (typeof payload === "string") {
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      throw new Error("備份格式錯誤：JSON 無法解析。");
+    }
+  }
+  const sanitized = sanitizePlainData(parsed);
+  if (
+    !sanitized ||
+    typeof sanitized !== "object" ||
+    Array.isArray(sanitized) ||
+    !Array.isArray(sanitized.courses)
+  ) {
     throw new Error("備份格式錯誤：缺少 courses 陣列。");
   }
-  const version = Number(parsed.version || 1);
-  if (version > APP_CONFIG.backupVersion) {
-    throw new Error(`備份版本 ${version} 高於目前支援版本 ${APP_CONFIG.backupVersion}。`);
+  const rawVersion =
+    sanitized.version == null || sanitized.version === "" ? 1 : Number(sanitized.version);
+  if (!Number.isInteger(rawVersion) || rawVersion < 1) {
+    throw new Error("備份格式錯誤：版本欄位不合法。");
   }
-  return migrateState(parsed);
+  if (rawVersion > APP_CONFIG.backupVersion) {
+    throw new Error(`備份版本 ${rawVersion} 高於目前支援版本 ${APP_CONFIG.backupVersion}。`);
+  }
+  return migrateState(sanitized);
+}
+
+export function importBackupPayload(currentState, payload) {
+  try {
+    return { ok: true, state: parseBackupPayload(payload), error: null };
+  } catch (error) {
+    return { ok: false, state: currentState, error: error.message };
+  }
+}
+
+export function mergeCsvIntoState(currentCourses, text) {
+  const merged = importCoursesFromCsv(text).reduce(
+    (courses, course) => applyUpsertCourse(courses, course, false),
+    currentCourses,
+  );
+  if (merged.length > MAX_IMPORT_COURSES) {
+    throw new Error(`合併後課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
+  return merged;
 }
 
 const csvSafe = (value) => {
   const text = String(value ?? "");
-  const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+  const safe = /^[=+\-@\t\r\n]/.test(text) ? `'${text}` : text;
   return `"${safe.replace(/"/g, '""')}"`;
 };
 
@@ -733,7 +1018,7 @@ export function exportCoursesToCsv(inputCourses) {
     "decision",
     "gpaRisk",
   ];
-  return `\uFEFF${[
+  return `${CSV_BOM}${[
     columns.join(","),
     ...inputCourses
       .map(normalizeCourse)
@@ -774,22 +1059,40 @@ export function parseCsv(text) {
 export function importCoursesFromCsv(text) {
   const rows = parseCsv(text);
   if (rows.length < 2) throw new Error("CSV 沒有資料列。");
-  const headers = rows[0].map(clean);
+  const headers = rows[0].map((header) => clean(header));
   if (!headers.includes("courseName")) throw new Error("CSV 必須包含 courseName 欄位。");
-  const courses = rows
+  const dataRows = rows
     .slice(1)
-    .filter((row) => row.some((value) => clean(value)))
-    .map((row, index) => {
-      const raw = Object.fromEntries(headers.map((header, i) => [header, row[i] ?? ""]));
-      raw.id = clean(raw.id) || clean(raw.courseCode) || `import-${index + 1}`;
-      ["credits", "recognizedCredits"].forEach((key) => {
-        if (raw[key] !== "") raw[key] = Number(raw[key]);
+    .filter((row) => row.some((value) => clean(value)));
+  if (dataRows.length > MAX_IMPORT_COURSES) {
+    throw new Error(`CSV 課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
+  const courses = dataRows.map((row, index) => {
+    const raw = {};
+    headers.forEach((header, i) => {
+      if (!header || DANGEROUS_KEYS.has(header) || !clean(row[i])) return;
+      Object.defineProperty(raw, header, {
+        value: row[i],
+        enumerable: true,
+        configurable: true,
+        writable: true,
       });
-      ["countsTowardGraduation", "departmentElective"].forEach((key) => {
-        if (raw[key] !== "") raw[key] = bool(raw[key]);
-      });
-      return normalizeCourse(raw);
     });
+    raw.id = clean(raw.id) || clean(raw.courseCode) || `import-${index + 1}`;
+    ["credits", "recognizedCredits"].forEach((key) => {
+      if (raw[key] === undefined) return;
+      const value = Number(raw[key]);
+      if (!Number.isFinite(value) || value < 0) {
+        throw new Error(`CSV 第 ${index + 2} 列的 ${key} 必須是非負數字。`);
+      }
+      raw[key] = value;
+    });
+    ["countsTowardGraduation", "departmentElective"].forEach((key) => {
+      if (raw[key] !== undefined) raw[key] = bool(raw[key]);
+    });
+    return normalizeCourse(raw);
+  });
+  if (!courses.length) throw new Error("CSV 沒有有效資料列。");
   const validation = validateCourseCollection(courses);
   if (!validation.valid) throw new Error(validation.errors.join("；"));
   return validation.courses;
