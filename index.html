@@ -142,6 +142,17 @@
     </form>
   </dialog>
 
+  <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmDialogTitle" aria-describedby="confirmMessage">
+    <form method="dialog">
+      <h2 id="confirmDialogTitle">請確認</h2>
+      <p id="confirmMessage"></p>
+      <div class="form-actions">
+        <button id="confirmCancel" class="secondary" type="submit" value="cancel">取消</button>
+        <button id="confirmAccept" type="submit" value="confirm">確定</button>
+      </div>
+    </form>
+  </dialog>
+
   <script type="module" src="app-ui.js"></script>
   <script type="module" src="auto-planner-ui.js"></script>
   <script type="module" src="quality-ui.js"></script>

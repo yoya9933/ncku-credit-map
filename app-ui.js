@@ -411,6 +411,24 @@ function cloneState(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function askConfirm(message) {
+  const dialog = $("#confirmDialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    return Promise.resolve(window.confirm(message));
+  }
+  const text = $("#confirmMessage");
+  if (text) text.textContent = message;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dialog.removeEventListener("close", onClose);
+      resolve(dialog.returnValue === "confirm");
+    };
+    dialog.addEventListener("close", onClose);
+  });
+}
+
 function mutate(reason, operation) {
   const previous = cloneState(state);
   try {
@@ -550,14 +568,14 @@ function bind() {
     const row = event.target.closest("tr");
     if (field && row) updateCourse(row.dataset.id, field, event.target);
   });
-  $("#courseBody").addEventListener("click", (event) => {
+  $("#courseBody").addEventListener("click", async (event) => {
     const action = event.target.dataset.action;
     const row = event.target.closest("tr");
     if (!action || !row) return;
     const course = state.courses.map(normalizeCourse).find((item) => item.id === row.dataset.id);
     if (!course) return;
     if (action === "edit") openEditor(course);
-    if (action === "delete" && confirm(`刪除「${course.courseName}」？可用復原按鈕救回。`)) {
+    if (action === "delete" && (await askConfirm(`刪除「${course.courseName}」？可用復原按鈕救回。`))) {
       mutate(`刪除 ${course.courseName}`, () => {
         state.courses = deleteCourse(state.courses, course.id);
       });
@@ -619,8 +637,8 @@ function bind() {
       event.target.value = "";
     });
   });
-  $("#resetDemo").addEventListener("click", () => {
-    if (!confirm("重置為公開課程資料？可用復原按鈕救回目前狀態。")) return;
+  $("#resetDemo").addEventListener("click", async () => {
+    if (!(await askConfirm("重置為公開課程資料？可用復原按鈕救回目前狀態。"))) return;
     mutate("重置前", () => {
       state = createCleanDefaultState();
     });

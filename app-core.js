@@ -593,8 +593,7 @@ function requirementLabel(requirement) {
   return `${name}${requirement?.minimumGrade ? `:${requirement.minimumGrade}` : ""}`;
 }
 
-export function getEligibility(inputCourse, inputCourses) {
-  const course = normalizeCourse(inputCourse);
+export function createPrerequisiteLookup(inputCourses) {
   const courses = Array.isArray(inputCourses) ? inputCourses.map(normalizeCourse) : [];
   const lookup = new Map();
   const remember = (key, item) => {
@@ -607,11 +606,31 @@ export function getEligibility(inputCourse, inputCourses) {
     remember(item.courseCode, item);
     remember(item.courseName, item);
   });
+  return lookup;
+}
+
+export function checkEligibility(course, lookup) {
   const missing = course.prerequisites
     .filter((requirement) => !requirementSatisfied(requirement, lookup))
     .map((requirement) => ({ ...requirement, label: requirementLabel(requirement) }));
   return { eligible: missing.length === 0, missing };
 }
+
+export function getEligibility(inputCourse, inputCourses) {
+  const course = normalizeCourse(inputCourse);
+  const lookup = createPrerequisiteLookup(inputCourses);
+  return checkEligibility(course, lookup);
+}
+
+const failedAttempt = (course) => {
+  if (!isCompleted(course) || course.grade === "") return false;
+  if (["已抵免", "已認列"].includes(course.status)) return false;
+  const grade = Number(course.grade);
+  return Number.isFinite(grade) && grade < 60;
+};
+
+export const isRetakeCandidate = (course) =>
+  course?.status === "重修" || failedAttempt(course);
 
 export const slotsConflict = (a, b) =>
   a.day === b.day && Math.max(a.start, b.start) <= Math.min(a.end, b.end);
@@ -669,14 +688,62 @@ export function buildDependencyGraph(inputCourses) {
   );
   const downstream = new Map(courses.map((course) => [course.courseCode, []]));
   edges.forEach((edge) => downstream.get(edge.from)?.push(edge));
+
+  const adjacency = new Map(courses.map((course) => [course.courseCode, new Set()]));
+  edges.forEach((edge) => {
+    if (adjacency.has(edge.from) && adjacency.has(edge.to)) adjacency.get(edge.from).add(edge.to);
+  });
+  const colors = new Map();
+  const stack = [];
+  const cycles = [];
+  const cycleKeys = new Set();
+  const canonicalCycleKey = (cycle) => {
+    const body = cycle.slice(0, -1);
+    if (!body.length) return "";
+    let best = null;
+    for (let offset = 0; offset < body.length; offset += 1) {
+      const rotated = [...body.slice(offset), ...body.slice(0, offset)].join(">");
+      if (best === null || rotated < best) best = rotated;
+    }
+    return best;
+  };
+  const visit = (code) => {
+    colors.set(code, 1);
+    stack.push(code);
+    for (const next of adjacency.get(code) || []) {
+      const color = colors.get(next);
+      if (!color) visit(next);
+      else if (color === 1) {
+        const start = stack.indexOf(next);
+        if (start >= 0) {
+          const cycle = [...stack.slice(start), next];
+          const key = canonicalCycleKey(cycle);
+          if (key && !cycleKeys.has(key)) {
+            cycleKeys.add(key);
+            cycles.push(cycle);
+          }
+        }
+      }
+    }
+    stack.pop();
+    colors.set(code, 2);
+  };
+  courses.forEach((course) => {
+    if (course.courseCode && !colors.has(course.courseCode)) visit(course.courseCode);
+  });
+  cycles.sort((a, b) => canonicalCycleKey(a).localeCompare(canonicalCycleKey(b)));
+  const cycleNodes = new Set(cycles.flatMap((cycle) => cycle.slice(0, -1)));
+
   return {
     nodes: courses.map((course) => ({
       courseCode: course.courseCode,
       courseName: course.courseName,
       completed: isCompleted(course),
       downstreamCount: downstream.get(course.courseCode)?.length || 0,
+      inCycle: cycleNodes.has(course.courseCode),
     })),
     edges,
+    cycles,
   };
 }
 
