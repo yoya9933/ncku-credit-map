@@ -620,13 +620,23 @@ function requirementSatisfied(requirement, lookup) {
   if (Array.isArray(requirement?.allOf)) {
     return requirement.allOf.every((item) => requirementSatisfied(item, lookup));
   }
-  const records = [
-    ...(lookup.get(requirement?.courseCode) || []),
-    ...(lookup.get(requirement?.courseName) || []),
-  ];
-  return records.some((prerequisite) =>
-    gradeMeets(prerequisite, requirement?.minimumGrade),
-  );
+  const courseCode = requirement?.courseCode;
+  const courseName = requirement?.courseName;
+  if (courseCode) {
+    return (lookup.get(courseCode) || []).some(
+      (prerequisite) =>
+        prerequisite.courseCode === courseCode &&
+        gradeMeets(prerequisite, requirement?.minimumGrade),
+    );
+  }
+  if (courseName) {
+    return (lookup.get(courseName) || []).some(
+      (prerequisite) =>
+        prerequisite.courseName === courseName &&
+        gradeMeets(prerequisite, requirement?.minimumGrade),
+    );
+  }
+  return false;
 }
 
 function requirementLabel(requirement) {
@@ -967,10 +977,14 @@ export function importBackupPayload(currentState, payload) {
 }
 
 export function mergeCsvIntoState(currentCourses, text) {
-  return importCoursesFromCsv(text).reduce(
+  const merged = importCoursesFromCsv(text).reduce(
     (courses, course) => upsertCourse(courses, course),
     currentCourses,
   );
+  if (merged.length > MAX_IMPORT_COURSES) {
+    throw new Error(`合併後課程數量超過上限 ${MAX_IMPORT_COURSES} 筆。`);
+  }
+  return merged;
 }
 
 const csvSafe = (value) => {

@@ -33,6 +33,23 @@ assert.ok(generated.plans.every((plan) => plan.highRisk <= 1));
 assert.ok(generated.plans.every((plan) => !(plan.courses.some((c) => c.courseCode === "A") && plan.courses.some((c) => c.courseCode === "F"))));
 assert.ok(explainPlan(generated.plans[0].courses, courses, 15).length >= 2);
 
+const duplicateSubsetCourses = [
+  course("DUP-A", 3),
+  course("DUP-B", 3),
+  course("DUP-C", 3),
+];
+const distinctPlans = generateAutoPlans(duplicateSubsetCourses, {
+  minCredits: 3,
+  targetCredits: 3,
+  maxCredits: 3,
+  limit: 3,
+});
+assert.equal(distinctPlans.plans.length, 3);
+assert.deepEqual(
+  distinctPlans.plans.map((plan) => plan.courses[0].courseCode).sort(),
+  ["DUP-A", "DUP-B", "DUP-C"],
+);
+
 const blocked = course("BLOCKED", 3, { prerequisites: [{ courseCode: "MISSING" }] });
 const onlyBlocked = generateAutoPlans([blocked], { minCredits: 3, targetCredits: 3, maxCredits: 3 });
 assert.equal(onlyBlocked.candidateCount, 0);

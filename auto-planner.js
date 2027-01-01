@@ -450,6 +450,11 @@ export function generateAutoPlans(inputCourses, options = {}) {
       reasons: explainPlan(picked, courses, settings.targetCredits, unlocks, ctx),
     };
     resultsCount += 1;
+    const existingIndex = best.findIndex((candidate) => candidate.key === plan.key);
+    if (existingIndex >= 0) {
+      if (!isBetter(plan, best[existingIndex])) return;
+      best.splice(existingIndex, 1);
+    }
     if (best.length >= settings.limit && !isBetter(plan, best[best.length - 1])) return;
     let index = 0;
     while (index < best.length && isBetter(best[index], plan)) index += 1;

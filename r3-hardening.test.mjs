@@ -7,6 +7,7 @@ import {
   MAX_TEXT_LENGTH,
   createCleanDefaultState,
   exportCoursesToCsv,
+  getEligibility,
   importBackupPayload,
   importCoursesFromCsv,
   mergeCsvIntoState,
@@ -147,6 +148,44 @@ assert.throws(
   /超過上限/,
 );
 
+const codePriorityPrerequisite = normalizeCourse({
+  id: "CODE-PRIORITY",
+  courseCode: "CODE-PRIORITY",
+  courseName: "課號優先測試",
+  credits: 2,
+  requirementGroup: "elective",
+  prerequisites: [{ courseCode: "PREREQ-CODE", courseName: "同名先修", minimumGrade: 60 }],
+});
+const sameNameWrongCode = normalizeCourse({
+  id: "SAME-NAME-WRONG-CODE",
+  courseCode: "WRONG-CODE",
+  courseName: "同名先修",
+  credits: 2,
+  status: "已修",
+  grade: "85",
+  countsTowardGraduation: true,
+});
+assert.equal(
+  getEligibility(codePriorityPrerequisite, [sameNameWrongCode, codePriorityPrerequisite]).eligible,
+  false,
+  "same-name course with a different courseCode must not satisfy the prerequisite",
+);
+const matchingCodeOtherName = normalizeCourse({
+  id: "MATCHING-CODE",
+  courseCode: "PREREQ-CODE",
+  courseName: "不同名稱",
+  credits: 2,
+  status: "已修",
+  grade: "85",
+  countsTowardGraduation: true,
+});
+assert.equal(
+  getEligibility(codePriorityPrerequisite, [matchingCodeOtherName, codePriorityPrerequisite])
+    .eligible,
+  true,
+  "courseCode should take priority even when the completed course name differs",
+);
+
 const currentState = createCleanDefaultState();
 const currentSnapshot = JSON.stringify(currentState);
 const originalCourses = currentState.courses;
@@ -211,6 +250,26 @@ const mergedCourses = mergeCsvIntoState(
 assert.equal(mergedCourses.length, baseCourses.length + 1);
 assert.ok(mergedCourses.some((course) => course.courseCode === "NEW-R3"));
 assert.equal(JSON.stringify(baseCourses), baseCoursesSnapshot);
+
+const fullCourses = Array.from({ length: MAX_IMPORT_COURSES }, (_, index) =>
+  normalizeCourse({
+    id: `full-${index}`,
+    courseCode: `FULL-${index}`,
+    courseName: `滿載課程 ${index}`,
+    credits: 1,
+    requirementGroup: "elective",
+  }),
+);
+const fullCoursesSnapshot = JSON.stringify(fullCourses);
+assert.throws(
+  () =>
+    mergeCsvIntoState(
+      fullCourses,
+      "courseCode,courseName,credits\nFULL-OVERFLOW,超量合併課程,1\n",
+    ),
+  /合併後課程數量超過上限 2000 筆/,
+);
+assert.equal(JSON.stringify(fullCourses), fullCoursesSnapshot);
 
 const bomCsv = exportCoursesToCsv([
   normalizeCourse({
